@@ -234,6 +234,33 @@ public final class WaypointsModule implements PixlyModule {
         }
     }
 
+    private static WaypointsModule instance;
+
+    public WaypointsModule() {
+        instance = this;
+    }
+
+    public static void pinExternal(String name, double x, double y, double z, boolean temporary) {
+        if (instance == null) {
+            return;
+        }
+        if (temporary) {
+            instance.addTemporary(name, x, y, z);
+        } else {
+            instance.addPermanent(name, x, y, z);
+        }
+    }
+
+    public static void clearTemporary(String namePrefix) {
+        if (instance == null) {
+            return;
+        }
+        String lower = namePrefix.toLowerCase(Locale.ROOT);
+        synchronized (instance.waypoints) {
+            instance.waypoints.removeIf(w -> w.temporary() && w.name().toLowerCase(Locale.ROOT).startsWith(lower));
+        }
+    }
+
     private synchronized void addPermanent(String name, double x, double y, double z) {
         waypoints.removeIf(w -> w.name().equalsIgnoreCase(name));
         waypoints.add(new Waypoint(name, x, y, z, false));

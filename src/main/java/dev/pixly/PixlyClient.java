@@ -9,9 +9,18 @@ import dev.pixly.core.event.EventBus;
 import dev.pixly.core.module.ModuleManager;
 import dev.pixly.dev.ScreenshotShowcaseController;
 import dev.pixly.feature.chat.ChatQolModule;
+import dev.pixly.feature.crimson.CrimsonModule;
+import dev.pixly.feature.dungeons.DungeonsModule;
+import dev.pixly.feature.economy.EconomyModule;
+import dev.pixly.feature.fishing.FishingModule;
+import dev.pixly.feature.foraging.ForagingModule;
+import dev.pixly.feature.garden.GardenModule;
 import dev.pixly.feature.hypixel.HypixelStateModule;
 import dev.pixly.feature.inventory.ItemOverlaysModule;
+import dev.pixly.feature.mining.MiningModule;
+import dev.pixly.feature.rift.RiftModule;
 import dev.pixly.feature.shortcuts.ShortcutsModule;
+import dev.pixly.feature.slayers.SlayersModule;
 import dev.pixly.feature.tooltip.TooltipQolModule;
 import dev.pixly.feature.tracker.AllIslandsOverlays;
 import dev.pixly.feature.updater.ModrinthUpdaterService;
@@ -53,6 +62,7 @@ public final class PixlyClient implements ClientModInitializer {
     private static PixlySettings settings;
     private static HudManager hudManager;
     private static ModrinthUpdaterService updaterService;
+    private static EconomyModule economyModule;
 
     private static KeyMapping openConfigKey;
     private static KeyMapping openHudEditorKey;
@@ -63,8 +73,27 @@ public final class PixlyClient implements ClientModInitializer {
         configManager = new ConfigManager(configDir.resolve("config.json"), EVENT_BUS);
         settings = new PixlySettings(configManager);
 
-        // Register universal All-Islands feature modules
+        // Register flagship per-island & universal SkyBlock feature modules
+        economyModule = new EconomyModule();
+        DungeonsModule dungeons = new DungeonsModule();
+        MiningModule mining = new MiningModule();
+        GardenModule garden = new GardenModule(economyModule.prices());
+        SlayersModule slayers = new SlayersModule();
+        CrimsonModule crimson = new CrimsonModule();
+        FishingModule fishing = new FishingModule();
+        RiftModule rift = new RiftModule();
+        ForagingModule foraging = new ForagingModule();
+
         MODULE_MANAGER.register(new HypixelStateModule());
+        MODULE_MANAGER.register(dungeons);
+        MODULE_MANAGER.register(mining);
+        MODULE_MANAGER.register(garden);
+        MODULE_MANAGER.register(economyModule);
+        MODULE_MANAGER.register(slayers);
+        MODULE_MANAGER.register(crimson);
+        MODULE_MANAGER.register(fishing);
+        MODULE_MANAGER.register(rift);
+        MODULE_MANAGER.register(foraging);
         MODULE_MANAGER.register(new ChatQolModule());
         MODULE_MANAGER.register(new ItemOverlaysModule());
         MODULE_MANAGER.register(new TooltipQolModule());
@@ -76,6 +105,13 @@ public final class PixlyClient implements ClientModInitializer {
         syncRuntimeSettings();
 
         hudManager = new HudManager(new HudConfig(configDir.resolve("hud.json")));
+        hudManager.register(dungeons.createScoreOverlay());
+        hudManager.register(mining.createMiningOverlay());
+        hudManager.register(garden.createGardenOverlay());
+        hudManager.register(slayers.createSlayerOverlay());
+        hudManager.register(crimson.createKuudraOverlay());
+        hudManager.register(fishing.createFishingOverlay());
+        hudManager.register(foraging.createForagingOverlay());
         hudManager.register(new AllIslandsOverlays.CompactVitalsOverlay());
         hudManager.register(new AllIslandsOverlays.PurseTrackerOverlay());
         hudManager.register(new AllIslandsOverlays.PerformanceStripOverlay());
@@ -166,6 +202,9 @@ public final class PixlyClient implements ClientModInitializer {
     }
 
     public static void onShutdown() {
+        if (economyModule != null) {
+            economyModule.prices().stop();
+        }
         if (configManager != null && configManager.isDirty()) {
             configManager.save();
         }
