@@ -47,36 +47,22 @@ public final class ScreenshotShowcaseController {
             case 0 -> {
                 PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
-                PixlyClient.updater().setPreviewEntries(sampleEntries(), "6 files, 5 mapped, 2 updates");
-                mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(new BackdropScreen(), ConfigCategory.MODS)));
+                mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(new BackdropScreen(), ConfigCategory.FEATURES)));
                 phase++;
                 waitFrames = 0;
             }
-            case 1 -> captureAndAdvance(mc, "ui_mods_dark.png", () -> {
+            case 1 -> captureAndAdvance(mc, "ui_features_dark.png", () -> {
                 PixlyClient.settings().theme.set(PixlyTheme.LIGHT);
                 PixlyClient.syncRuntimeSettings();
             });
-            case 2 -> captureAndAdvance(mc, "ui_mods_light.png", () -> {
-                PixlyClient.settings().theme.set(PixlyTheme.DARK);
-                PixlyClient.syncRuntimeSettings();
-                if (mc.gui.screen() instanceof PixlyConfigScreen s) {
-                    s.setActiveCategory(ConfigCategory.GENERAL);
-                }
-            });
-            case 3 -> captureAndAdvance(mc, "ui_general_dark.png", () -> {
-                PixlyClient.settings().theme.set(PixlyTheme.LIGHT);
-                PixlyClient.syncRuntimeSettings();
-            });
-            case 4 -> captureAndAdvance(mc, "ui_general_light.png", () -> {
+            case 2 -> captureAndAdvance(mc, "ui_features_light.png", () -> {
                 PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
                 if (mc.gui.screen() instanceof PixlyConfigScreen s) {
                     s.setActiveCategory(ConfigCategory.HUD);
                 }
             });
-            case 5 -> captureAndAdvance(mc, "ui_hud_tab.png", () ->
-                    mc.gui.setScreen(new HudEditorScreen(new BackdropScreen())));
-            case 6 -> captureAndAdvance(mc, "ui_hud_editor.png", () -> {
+            case 3 -> captureAndAdvance(mc, "ui_hud_tab_features.png", () -> {
                 PixlyClient.LOGGER.info("Screenshots saved to {}", OUT_DIR.toAbsolutePath());
                 mc.stop();
             });

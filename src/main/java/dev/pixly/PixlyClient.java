@@ -8,7 +8,14 @@ import dev.pixly.core.config.PixlySettings;
 import dev.pixly.core.event.EventBus;
 import dev.pixly.core.module.ModuleManager;
 import dev.pixly.dev.ScreenshotShowcaseController;
+import dev.pixly.feature.chat.ChatQolModule;
+import dev.pixly.feature.hypixel.HypixelStateModule;
+import dev.pixly.feature.inventory.ItemOverlaysModule;
+import dev.pixly.feature.shortcuts.ShortcutsModule;
+import dev.pixly.feature.tooltip.TooltipQolModule;
+import dev.pixly.feature.tracker.AllIslandsOverlays;
 import dev.pixly.feature.updater.ModrinthUpdaterService;
+import dev.pixly.feature.waypoints.WaypointsModule;
 import dev.pixly.parser.ParserHub;
 import dev.pixly.ui.config.PixlyConfigScreen;
 import dev.pixly.ui.hud.HudConfig;
@@ -55,10 +62,23 @@ public final class PixlyClient implements ClientModInitializer {
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID);
         configManager = new ConfigManager(configDir.resolve("config.json"), EVENT_BUS);
         settings = new PixlySettings(configManager);
+
+        // Register universal All-Islands feature modules
+        MODULE_MANAGER.register(new HypixelStateModule());
+        MODULE_MANAGER.register(new ChatQolModule());
+        MODULE_MANAGER.register(new ItemOverlaysModule());
+        MODULE_MANAGER.register(new TooltipQolModule());
+        MODULE_MANAGER.register(new ShortcutsModule());
+        MODULE_MANAGER.register(new WaypointsModule());
+        MODULE_MANAGER.registerAllSettings(configManager);
+
         configManager.load();
         syncRuntimeSettings();
 
         hudManager = new HudManager(new HudConfig(configDir.resolve("hud.json")));
+        hudManager.register(new AllIslandsOverlays.CompactVitalsOverlay());
+        hudManager.register(new AllIslandsOverlays.PurseTrackerOverlay());
+        hudManager.register(new AllIslandsOverlays.PerformanceStripOverlay());
         hudManager.load();
 
         updaterService = new ModrinthUpdaterService(configDir);

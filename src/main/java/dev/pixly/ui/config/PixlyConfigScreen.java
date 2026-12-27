@@ -142,6 +142,7 @@ public final class PixlyConfigScreen extends Screen {
         // Content body
         switch (activeCategory) {
             case MODS -> renderModsTab(g, mouseX, mouseY);
+            case FEATURES -> renderSettingsTab(g, ConfigCategory.FEATURES, mouseX, mouseY);
             case GENERAL -> renderSettingsTab(g, ConfigCategory.GENERAL, mouseX, mouseY);
             case HUD -> renderHudTab(g, mouseX, mouseY);
         }
