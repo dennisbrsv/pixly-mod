@@ -1,0 +1,14 @@
+# Gradle / Stonecutter / Loom
+build/
+.gradle/
+run/
+versions/*/build/
+versions/*/run/
+loader/build/
+screenshots/
+*.class
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store

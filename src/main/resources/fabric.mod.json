@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${mod_version}+${minecraft_version}",
+  "name": "${mod_name}",
+  "description": "Modern Hypixel SkyBlock utility framework with modular parsers, customizable glass HUD overlays, and a rich dashboard configuration UI.",
+  "authors": [
+    "Pixly"
+  ],
+  "license": "MIT",
+  "icon": "assets/pixly/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.pixly.PixlyClient"
+    ],
+    "modmenu": [
+      "dev.pixly.integration.modmenu.PixlyModMenuIntegration"
+    ]
+  },
+  "mixins": [
+    "pixly.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${minecraft_dependency}",
+    "java": ">=${java_version}",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}
