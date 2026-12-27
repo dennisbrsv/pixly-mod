@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "pixly-loader",
+  "version": "${version}",
+  "name": "Pixly Loader",
+  "description": "Lightweight pre-launch loader that keeps the main mod updated from GitHub Releases and applies staged Modrinth updates before mods lock.",
+  "authors": [
+    "Pixly"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "preLaunch": [
+      "dev.pixly.loader.PixlyLoaderPreLaunch"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": ">=26.2",
+    "java": ">=25"
+  }
+}

@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Registry and frame renderer for all Pixly HUD overlays.
+ * Registry and frame renderer for overlays added by features.
  */
 public final class HudManager {
     private final HudConfig config;
@@ -57,12 +57,11 @@ public final class HudManager {
     }
 
     public void renderHud(GuiGraphicsExtractor g) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.font == null) {
+        if (elements.isEmpty()) {
             return;
         }
-        // Do not double-render underneath the HUD Editor (it handles live dragging & selection outlines)
-        if (mc.gui.screen() instanceof HudEditorScreen) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.font == null || mc.gui.screen() instanceof HudEditorScreen) {
             return;
         }
         PixlySettings settings = PixlyClient.settings();
@@ -70,10 +69,6 @@ public final class HudManager {
             return;
         }
         if (settings.hideInF3.get() && mc.debugEntries.isOverlayVisible()) {
-            return;
-        }
-        boolean demo = PixlyClient.parsers().isMockPreviewActive();
-        if (settings.hideWithoutSkyBlock.get() && !demo && !PixlyClient.parsers().context().onSkyBlock()) {
             return;
         }
 
@@ -91,17 +86,15 @@ public final class HudManager {
                 continue;
             }
             float s = element.placement().scale * globalScale;
-            int w = element.scaledWidth(font, demo, globalScale);
-            int h = element.scaledHeight(font, demo, globalScale);
-            int x = element.placement().anchor.resolveX(sw, w, element.placement().offsetX);
-            int y = element.placement().anchor.resolveY(sh, h, element.placement().offsetY);
-            x = Math.max(2, Math.min(sw - w - 2, x));
-            y = Math.max(2, Math.min(sh - h - 2, y));
+            int w = element.scaledWidth(font, false, globalScale);
+            int h = element.scaledHeight(font, false, globalScale);
+            int x = Math.max(2, Math.min(sw - w - 2, element.placement().anchor.resolveX(sw, w, element.placement().offsetX)));
+            int y = Math.max(2, Math.min(sh - h - 2, element.placement().anchor.resolveY(sh, h, element.placement().offsetY)));
 
             g.pose().pushMatrix();
             g.pose().translate(x, y);
             g.pose().scale(s, s);
-            element.render(g, font, 0, 0, demo, dt);
+            element.render(g, font, 0, 0, false, dt);
             g.pose().popMatrix();
         }
     }

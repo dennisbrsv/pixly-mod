@@ -1,98 +1,43 @@
 package dev.pixly.ui.theme;
 
 /**
- * Curated color & surface themes for Pixly's Config GUI and HUD overlays.
- * AZURE matches Pixly's signature midnight-navy & sky-azure brand palette.
+ * Simple, flat Dark and Light UI palettes. No gradients or neon glows.
  */
 public enum PixlyTheme {
-    AZURE(
-            "Pixly Azure",
-            "Midnight navy & radiant sky blue",
-            0xFF0A111F,
-            0xFF10192B,
-            0xFF15223B,
-            0xFF1C2E4F,
-            0xFF28416C,
-            0xFF3B9EFF,
-            0xFF7CC4FF,
-            0xFFEAF2FF,
-            0xFF8FA9CA,
-            0xFF5D7697,
-            0xFF4ADE80,
-            0xFFFBBF24,
-            0xFFF87171
+    DARK(
+            "Dark",
+            0xFF101216,
+            0xFF171A20,
+            0xFF1E222A,
+            0xFF2B303B,
+            0xFF3A4150,
+            0xFF3B82F6,
+            0xFF60A5FA,
+            0xFFF1F5F9,
+            0xFF94A3B8,
+            0xFF64748B,
+            0xFF22C55E,
+            0xFFF59E0B,
+            0xFFEF4444
     ),
-    AMETHYST(
-            "Amethyst Void",
-            "Deep obsidian & electric violet",
-            0xFF0C0918,
-            0xFF141026,
-            0xFF1C1635,
-            0xFF29204A,
-            0xFF3E306E,
-            0xFFA78BFA,
-            0xFFD8B4FE,
-            0xFFF2EDFF,
-            0xFFA99CC8,
-            0xFF746696,
-            0xFF4ADE80,
-            0xFFFBBF24,
-            0xFFFB7185
-    ),
-    EMERALD(
-            "Jade Forest",
-            "Dark slate & crisp emerald mint",
-            0xFF071311,
-            0xFF0D1F1B,
-            0xFF122B26,
-            0xFF1A3D36,
-            0xFF27594F,
-            0xFF34D399,
-            0xFF86EFAC,
-            0xFFE8FAF3,
-            0xFF8AB5A8,
-            0xFF588276,
-            0xFF4ADE80,
-            0xFFFBBF24,
-            0xFFF87171
-    ),
-    SOLAR(
-            "Solar Obsidian",
-            "Charcoal ink & warm gilded gold",
-            0xFF120E08,
-            0xFF1C160D,
-            0xFF261E12,
-            0xFF382C1B,
-            0xFF544127,
-            0xFFFBBF24,
-            0xFFFDE68A,
-            0xFFFFF7E6,
-            0xFFC4B08E,
-            0xFF8A775A,
-            0xFF4ADE80,
-            0xFFFB923C,
-            0xFFF87171
-    ),
-    CRIMSON(
-            "Crimson Slate",
-            "Smoked velvet & luminous rose",
-            0xFF14090D,
-            0xFF1F0E14,
-            0xFF2B141C,
-            0xFF3F1D29,
-            0xFF5D2A3C,
-            0xFFFB7185,
-            0xFFFDA4AF,
-            0xFFFFEEF1,
-            0xFFC69AA3,
-            0xFF8F6670,
-            0xFF4ADE80,
-            0xFFFBBF24,
-            0xFFFF6B6B
+    LIGHT(
+            "Light",
+            0xFFF2F4F7,
+            0xFFFFFFFF,
+            0xFFEAEDF2,
+            0xFFD6DBE4,
+            0xFFBCC4D1,
+            0xFF2563EB,
+            0xFF1D4ED8,
+            0xFF111827,
+            0xFF4B5563,
+            0xFF6B7280,
+            0xFF16A34A,
+            0xFFD97706,
+            0xFFDC2626
     );
 
     public final String displayName;
-    public final String description;
     public final int bgDeep;
     public final int surface;
     public final int surfaceElevated;
@@ -109,7 +54,6 @@ public enum PixlyTheme {
 
     PixlyTheme(
             String displayName,
-            String description,
             int bgDeep,
             int surface,
             int surfaceElevated,
@@ -125,7 +69,6 @@ public enum PixlyTheme {
             int negative
     ) {
         this.displayName = displayName;
-        this.description = description;
         this.bgDeep = bgDeep;
         this.surface = surface;
         this.surfaceElevated = surfaceElevated;
@@ -139,5 +82,9 @@ public enum PixlyTheme {
         this.positive = positive;
         this.warning = warning;
         this.negative = negative;
+    }
+
+    public boolean isLight() {
+        return this == LIGHT;
     }
 }

@@ -1,0 +1,27 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build all Minecraft versions and loader
+        run: ./gradlew chiseledBuild :loader:build --no-daemon
+      - name: Upload built jars
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixly-jars
+          path: |
+            versions/*/build/libs/pixly-*.jar
+            loader/build/libs/pixly-loader-*.jar
+            !**/*-sources.jar

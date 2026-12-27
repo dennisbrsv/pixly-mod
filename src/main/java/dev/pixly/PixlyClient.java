@@ -6,20 +6,14 @@ import dev.pixly.core.config.ConfigChangedEvent;
 import dev.pixly.core.config.ConfigManager;
 import dev.pixly.core.config.PixlySettings;
 import dev.pixly.core.event.EventBus;
-import dev.pixly.core.module.CoreSubsystemModule;
 import dev.pixly.core.module.ModuleManager;
 import dev.pixly.dev.ScreenshotShowcaseController;
-import dev.pixly.parser.ParserEvents;
+import dev.pixly.feature.updater.ModrinthUpdaterService;
 import dev.pixly.parser.ParserHub;
 import dev.pixly.ui.config.PixlyConfigScreen;
 import dev.pixly.ui.hud.HudConfig;
 import dev.pixly.ui.hud.HudEditorScreen;
 import dev.pixly.ui.hud.HudManager;
-import dev.pixly.ui.hud.elements.DebugMonitorElement;
-import dev.pixly.ui.hud.elements.EntityRadarElement;
-import dev.pixly.ui.hud.elements.SkyBlockVitalsElement;
-import dev.pixly.ui.hud.elements.StatusIslandElement;
-import dev.pixly.ui.hud.elements.TargetInspectorElement;
 import dev.pixly.ui.theme.ThemeManager;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
@@ -38,8 +32,8 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 
 /**
- * Main Fabric client entrypoint for Pixly.
- * Intentionally minimal — wires EventBus, Config, Parsers, HUD, Commands, and Keybinds.
+ * Main Fabric client entrypoint.
+ * Keeps parsing, events, HUD manager, and Modrinth updater wired for future features.
  */
 public final class PixlyClient implements ClientModInitializer {
     public static final String MOD_ID = "pixly";
@@ -51,6 +45,7 @@ public final class PixlyClient implements ClientModInitializer {
     private static ConfigManager configManager;
     private static PixlySettings settings;
     private static HudManager hudManager;
+    private static ModrinthUpdaterService updaterService;
 
     private static KeyMapping openConfigKey;
     private static KeyMapping openHudEditorKey;
@@ -59,55 +54,36 @@ public final class PixlyClient implements ClientModInitializer {
     public void onInitializeClient() {
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID);
         configManager = new ConfigManager(configDir.resolve("config.json"), EVENT_BUS);
-        settings = new PixlySettings(
-                configManager,
-                () -> Minecraft.getInstance().execute(() ->
-                        Minecraft.getInstance().gui.setScreen(new HudEditorScreen(Minecraft.getInstance().gui.screen()))),
-                () -> PixlyCommands.dump("all")
-        );
+        settings = new PixlySettings(configManager);
         configManager.load();
         syncRuntimeSettings();
 
-        // Register modular HUD overlay system
         hudManager = new HudManager(new HudConfig(configDir.resolve("hud.json")));
-        hudManager.register(new StatusIslandElement());
-        hudManager.register(new SkyBlockVitalsElement());
-        hudManager.register(new EntityRadarElement());
-        hudManager.register(new TargetInspectorElement());
-        hudManager.register(new DebugMonitorElement());
         hudManager.load();
 
-        // Register core subsystems for dashboard visibility & lifecycle
-        MODULE_MANAGER.register(new CoreSubsystemModule("scoreboard_parser", "Scoreboard Parser",
-                "Sidebar lines, purse, bits, motes, area & slayers.", "Parsing", settings.parseScoreboard::get));
-        MODULE_MANAGER.register(new CoreSubsystemModule("tablist_parser", "Tablist & Widgets",
-                "Header/footer, profile name & SkyBlock widgets.", "Parsing", settings.parseTabList::get));
-        MODULE_MANAGER.register(new CoreSubsystemModule("entity_parser", "Entities & Holograms",
-                "Mob HP, levels, NPCs & linked armor stands.", "Parsing", settings.parseEntities::get));
-        MODULE_MANAGER.register(new CoreSubsystemModule("block_parser", "Blocks & Targets",
-                "Target blockstates, signs, skulls & update feed.", "Parsing", settings.parseBlocks::get));
-        MODULE_MANAGER.register(new CoreSubsystemModule("hud_engine", "Glass HUD Engine",
-                "Snapping overlays, themes & dynamic scaling.", "UI", settings.masterHudEnabled::get));
+        updaterService = new ModrinthUpdaterService(configDir);
         MODULE_MANAGER.initAll(EVENT_BUS);
 
         EVENT_BUS.subscribe(ConfigChangedEvent.class, e -> syncRuntimeSettings());
-        EVENT_BUS.subscribe(ParserEvents.SkyBlockLocationChangeEvent.class, e -> {
-            if (settings.logLocationChanges.get()) {
-                LOGGER.info("[Pixly] Area changed: '{}' -> '{}' ({})", e.previousArea(), e.newArea(), e.island());
-            }
-        });
 
-        // Keybindings (Right Shift opens Config GUI, Right Control opens HUD Editor)
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
         openConfigKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.pixly.open_config", InputConstants.KEY_RSHIFT, category));
         openHudEditorKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.pixly.open_hud", InputConstants.KEY_RCONTROL, category));
 
-        // Client commands
         PixlyCommands.register();
 
-        // Lifecycle hooks
+        // Optional startup auto-update check (OFF by default)
+        if (settings.autoUpdateEnabled.get() && !ScreenshotShowcaseController.isEnabled()) {
+            updaterService.scanAsync(
+                    settings.updateChannel.get(),
+                    settings.fallbackNameMapping.get(),
+                    true,
+                    settings.backupOldJars.get()
+            );
+        }
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             PARSER_HUB.onTick(client);
             MODULE_MANAGER.tickAll();
@@ -128,13 +104,11 @@ public final class PixlyClient implements ClientModInitializer {
             MODULE_MANAGER.resetWorldAll();
         });
 
-        // Chat & ActionBar capture
         ClientReceiveMessageEvents.CHAT.register((message, signedMessage, sender, params, receptionTimestamp) ->
                 PARSER_HUB.onChatMessage(message, false, false));
         ClientReceiveMessageEvents.GAME.register((message, overlay) ->
                 PARSER_HUB.onChatMessage(message, true, overlay));
 
-        // Register HUD rendering layer
         Identifier hudLayerId = Identifier.fromNamespaceAndPath(MOD_ID, "overlays");
         //? if mc26_4 {
         HudElementRegistry.addLast(hudLayerId, graphics -> hudManager.renderHud(graphics));
@@ -142,7 +116,6 @@ public final class PixlyClient implements ClientModInitializer {
         /*HudElementRegistry.addLast(hudLayerId, (graphics, deltaTracker) -> hudManager.renderHud(graphics));
         *///?}
 
-        // Optional automated screenshot verification driver (only when -Dpixly.screenshotMode=true)
         if (ScreenshotShowcaseController.isEnabled()) {
             //? if mc26_4 {
             ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) ->
@@ -154,26 +127,13 @@ public final class PixlyClient implements ClientModInitializer {
                             ScreenshotShowcaseController.onFrame(client, graphics)));
             *///?}
         }
-
-        LOGGER.info("Pixly initialized (modules={}, hudElements={}).",
-                MODULE_MANAGER.all().size(), hudManager.all().size());
     }
 
     public static void syncRuntimeSettings() {
         if (settings == null) {
             return;
         }
-        ThemeManager.configure(
-                settings.theme.get(),
-                settings.useCustomAccent.get(),
-                settings.customAccent.get(),
-                settings.glassOpacity.floatValue() / 100f,
-                settings.glowIntensity.floatValue(),
-                settings.cornerRadius.floatValue(),
-                settings.animationSpeed.floatValue(),
-                settings.dropShadows.get(),
-                settings.shimmerEffects.get()
-        );
+        ThemeManager.configure(settings.theme.get());
         PARSER_HUB.configure(
                 settings.parseScoreboard.get(),
                 settings.parseTabList.get(),
@@ -216,5 +176,9 @@ public final class PixlyClient implements ClientModInitializer {
 
     public static HudManager hud() {
         return hudManager;
+    }
+
+    public static ModrinthUpdaterService updater() {
+        return updaterService;
     }
 }

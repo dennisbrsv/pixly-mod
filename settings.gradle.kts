@@ -20,6 +20,8 @@ plugins {
 
 rootProject.name = "pixly-mod"
 
+include("loader")
+
 stonecutter {
     create(rootProject) {
         versions("26.2", "26.3", "26.4.1")
