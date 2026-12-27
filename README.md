@@ -24,5 +24,5 @@ Modular Fabric client mod for Hypixel SkyBlock built with **Stonecutter** (`26.2
 ./gradlew chiseledBuild :loader:build
 ```
 
-## Contributing
-All changes go through Pull Requests against `main`. CI builds `26.2`, `26.3`, `26.4.1`, and `loader` on every PR.
+## Contributing & Releases
+All changes go through Pull Requests against `main`. GitHub Actions builds `26.2`, `26.3`, `26.4.1`, and `pixly-loader` on every PR, and automatically publishes a GitHub Release with all built jars (excluding `-sources.jar`) on every push to `main` and every `v*` tag (or manually via `workflow_dispatch`).
