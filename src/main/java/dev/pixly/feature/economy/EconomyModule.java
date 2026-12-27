@@ -15,9 +15,11 @@ import dev.pixly.parser.ParserEvents;
 import dev.pixly.ui.render.ToastManager;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.inventory.Slot;
@@ -180,6 +182,12 @@ public final class EconomyModule implements PixlyModule {
             /*ScreenEvents.afterExtract(screen).register((scr, graphics, mx, my, dt) ->
                     renderExperimentSolver(client, container, title, graphics));
             *///?}
+            if (title.startsWith("Chronomatron")) {
+                ScreenMouseEvents.afterMouseClick(screen).register((scr, event, consumed) -> {
+                    onChronomatronClick(container, event.x(), event.y());
+                    return consumed;
+                });
+            }
         });
     }
 
@@ -264,6 +272,23 @@ public final class EconomyModule implements PixlyModule {
         }
     }
 
+    private void onChronomatronClick(AbstractContainerScreen<?> container, double mouseX, double mouseY) {
+        if (!experimentationSolvers.get() || chronoInRememberPhase || chronoExpectedIndex >= chronomatronSeq.size()) {
+            return;
+        }
+        AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) container;
+        int expectedSlotIdx = chronomatronSeq.get(chronoExpectedIndex);
+        if (expectedSlotIdx < 0 || expectedSlotIdx >= container.getMenu().slots.size()) {
+            return;
+        }
+        Slot slot = container.getMenu().slots.get(expectedSlotIdx);
+        int sx = acc.pixly$leftPos() + slot.x;
+        int sy = acc.pixly$topPos() + slot.y;
+        if (mouseX >= sx && mouseX < sx + 16 && mouseY >= sy && mouseY < sy + 16) {
+            chronoExpectedIndex++;
+        }
+    }
+
     private void solveUltrasequencer(
             Minecraft client, AbstractContainerScreen<?> container, GuiGraphicsExtractor g, int left, int top
     ) {
@@ -275,7 +300,7 @@ public final class EconomyModule implements PixlyModule {
             ultrasequencerOrder.clear();
             for (Slot slot : container.getMenu().slots) {
                 if (slot.index < 9 || slot.index >= 45 || slot.getItem().isEmpty()) continue;
-                String id = slot.getItem().getItem().toString();
+                String id = BuiltInRegistries.ITEM.getKey(slot.getItem().getItem()).toString().toLowerCase(Locale.ROOT);
                 if (!id.contains("glass_pane")) {
                     ultrasequencerOrder.put(slot.getItem().getCount(), slot.index);
                 }
@@ -289,7 +314,8 @@ public final class EconomyModule implements PixlyModule {
             int slotIdx = e.getValue();
             if (slotIdx >= container.getMenu().slots.size()) continue;
             Slot slot = container.getMenu().slots.get(slotIdx);
-            if (!slot.getItem().isEmpty() && !slot.getItem().getItem().toString().contains("stained_glass")) {
+            if (!slot.getItem().isEmpty()
+                    && !BuiltInRegistries.ITEM.getKey(slot.getItem().getItem()).toString().toLowerCase(Locale.ROOT).contains("stained_glass")) {
                 continue;
             }
             int sx = left + slot.x;
@@ -307,11 +333,14 @@ public final class EconomyModule implements PixlyModule {
         // Record any currently revealed non-pane slot into memory
         for (Slot slot : container.getMenu().slots) {
             if (slot.index < 9 || slot.index >= 45 || slot.getItem().isEmpty()) continue;
-            String id = slot.getItem().getItem().toString();
-            String name = TextUtils.cleanSkyBlockText(slot.getItem().getHoverName().getString());
+            String id = BuiltInRegistries.ITEM.getKey(slot.getItem().getItem()).toString().toLowerCase(Locale.ROOT);
+            ParsedItem parsed = ItemParser.parse(slot.getItem());
+            String name = parsed.cleanName();
             if (!id.contains("stained_glass") && !name.equalsIgnoreCase("Click a second button!")
                     && !name.equalsIgnoreCase("Click any button!") && !name.equalsIgnoreCase("?")) {
-                superpairsMemory.put(slot.index, name);
+                // Include first lore line + count so distinct Enchanted Books don't collide!
+                String detail = parsed.loreLines().isEmpty() ? "" : parsed.loreLines().getFirst();
+                superpairsMemory.put(slot.index, id + "|" + slot.getItem().getCount() + "|" + name + "|" + detail);
             }
         }
 

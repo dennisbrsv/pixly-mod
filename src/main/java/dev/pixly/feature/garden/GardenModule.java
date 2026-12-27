@@ -18,6 +18,7 @@ import dev.pixly.ui.hud.HudAnchor;
 import dev.pixly.ui.hud.HudElement;
 import dev.pixly.ui.hud.HudPlacement;
 import dev.pixly.ui.hud.HudStyle;
+import dev.pixly.ui.hud.TextLineHudElement;
 import dev.pixly.ui.render.PixlyRenderer;
 import dev.pixly.ui.render.ToastManager;
 import dev.pixly.ui.theme.ThemeManager;
@@ -126,45 +127,24 @@ public final class GardenModule implements PixlyModule {
     }
 
     public HudElement createGardenOverlay() {
-        return new HudElement(
+        return new TextLineHudElement(
                 "garden_hud", "Garden",
                 "Active pests, waiting visitors, and composter timer.",
-                new HudPlacement(HudAnchor.TOP_LEFT, 8, 72, 1.0f, 1.0f, HudStyle.COMPACT, false)
-        ) {
-            private String line() {
-                StringBuilder sb = new StringBuilder();
-                sb.append("Pests: ").append(activePests);
-                if (!visitorsWaiting.isEmpty()) {
-                    sb.append("  •  Visitors: ").append(visitorsWaiting);
-                }
-                if (composterTracker.get() && !composterTime.isEmpty()) {
-                    sb.append("  •  Composter: ").append(composterTime);
-                }
-                return sb.toString();
-            }
-
-            @Override
-            public boolean isVisibleInGame() {
-                return super.isVisibleInGame() && PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("garden");
-            }
-
-            @Override
-            public int width(Font font, boolean demo) {
-                return Math.max(110, font.width(line()) + 16);
-            }
-
-            @Override
-            public int height(Font font, boolean demo) {
-                return 18;
-            }
-
-            @Override
-            public void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dt) {
-                String t = line();
-                drawCardFrame(g, x, y, width(font, demo), 18);
-                g.text(font, t, x + 8, y + 5, activePests >= 4 ? ThemeManager.warning() : ThemeManager.textPrimary(), false);
-            }
-        };
+                new HudPlacement(HudAnchor.TOP_LEFT, 8, 72, 1.0f, 1.0f, HudStyle.COMPACT, false),
+                () -> {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("Pests: ").append(activePests);
+                    if (!visitorsWaiting.isEmpty()) {
+                        sb.append("  •  Visitors: ").append(visitorsWaiting);
+                    }
+                    if (composterTracker.get() && !composterTime.isEmpty()) {
+                        sb.append("  •  Composter: ").append(composterTime);
+                    }
+                    return sb.toString();
+                },
+                () -> PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("garden"),
+                () -> activePests >= 4 ? ThemeManager.warning() : ThemeManager.textPrimary()
+        );
     }
 
     private void onTab(TabListSnapshot tab) {
@@ -214,7 +194,7 @@ public final class GardenModule implements PixlyModule {
             Matcher qm = ITEM_QTY.matcher(line.trim());
             if (qm.find()) {
                 int qty = (int) NumberFormatter.parseCompact(qm.group(2), 1);
-                String normId = qm.group(1).trim().toUpperCase(Locale.ROOT).replace(' ', '_');
+                String normId = GardenSolvers.toBazaarId(qm.group(1));
                 double unit = prices.bestUnitPrice(normId);
                 if (unit > 0) estCost += unit * qty;
             }

@@ -87,6 +87,23 @@ public final class NumberFormatter {
         return s + "s";
     }
 
+    /**
+     * Parses Hypixel compact duration strings like {@code "14m 32s"}, {@code "06m 10s"}, {@code "45s"}, or {@code "1h 5m"}.
+     */
+    public static int parseDurationSeconds(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return 0;
+        }
+        int total = 0;
+        Matcher hm = Pattern.compile("(\\d+)h").matcher(raw);
+        if (hm.find()) total += Integer.parseInt(hm.group(1)) * 3600;
+        Matcher mm = Pattern.compile("(\\d+)m").matcher(raw);
+        if (mm.find()) total += Integer.parseInt(mm.group(1)) * 60;
+        Matcher sm = Pattern.compile("(\\d+)s").matcher(raw);
+        if (sm.find()) total += Integer.parseInt(sm.group(1));
+        return total;
+    }
+
     public static int parseRoman(String roman) {
         if (roman == null || roman.isBlank()) {
             return 0;

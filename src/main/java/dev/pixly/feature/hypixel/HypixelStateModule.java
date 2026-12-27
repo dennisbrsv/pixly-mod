@@ -1,5 +1,6 @@
 package dev.pixly.feature.hypixel;
 
+import dev.pixly.PixlyClient;
 import dev.pixly.core.event.EventBus;
 import dev.pixly.core.module.PixlyModule;
 import dev.pixly.parser.ParserEvents;
@@ -53,6 +54,10 @@ public final class HypixelStateModule implements PixlyModule {
                 this.onSkyBlock = packet.getServerType()
                         .map(t -> "SKYBLOCK".equalsIgnoreCase(t.getName()))
                         .orElse(false);
+
+                PixlyClient.parsers().setAuthoritativeLocation(
+                        this.onHypixel, this.onSkyBlock, this.serverName, this.mode, this.map
+                );
 
                 if (!this.mode.equals(prevMode)) {
                     eventBus.post(new ParserEvents.SkyBlockLocationChangeEvent(prevMode, this.mode, this.map));

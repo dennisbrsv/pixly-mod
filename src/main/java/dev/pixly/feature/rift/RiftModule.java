@@ -6,6 +6,7 @@ import dev.pixly.core.config.ConfigCategory;
 import dev.pixly.core.config.ConfigManager;
 import dev.pixly.core.event.EventBus;
 import dev.pixly.core.module.PixlyModule;
+import dev.pixly.core.util.NumberFormatter;
 import dev.pixly.parser.ActionBarSnapshot;
 import dev.pixly.parser.ParserEvents;
 import dev.pixly.ui.render.ToastManager;
@@ -75,7 +76,7 @@ public final class RiftModule implements PixlyModule {
         if (rt.isEmpty()) {
             return;
         }
-        int totalSec = parseRiftSeconds(rt);
+        int totalSec = NumberFormatter.parseDurationSeconds(rt);
         if (totalSec <= 0) {
             return;
         }
@@ -91,18 +92,5 @@ public final class RiftModule implements PixlyModule {
             warned2m = true;
             ToastManager.push("Rift time: " + rt, ToastManager.Kind.INFO, 2.5);
         }
-    }
-
-    private static int parseRiftSeconds(String raw) {
-        int sec = 0;
-        try {
-            String[] parts = raw.split("\\s+");
-            for (String p : parts) {
-                if (p.endsWith("m")) sec += Integer.parseInt(p.replace("m", "")) * 60;
-                else if (p.endsWith("s")) sec += Integer.parseInt(p.replace("s", ""));
-            }
-        } catch (NumberFormatException ignored) {
-        }
-        return sec;
     }
 }

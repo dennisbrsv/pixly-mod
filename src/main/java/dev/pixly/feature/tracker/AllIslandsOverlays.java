@@ -8,6 +8,7 @@ import dev.pixly.ui.hud.HudAnchor;
 import dev.pixly.ui.hud.HudElement;
 import dev.pixly.ui.hud.HudPlacement;
 import dev.pixly.ui.hud.HudStyle;
+import dev.pixly.ui.hud.TextLineHudElement;
 import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -119,32 +120,16 @@ public final class AllIslandsOverlays {
         }
     }
 
-    public static final class PerformanceStripOverlay extends HudElement {
-        public PerformanceStripOverlay() {
-            super("perf_strip", "FPS / Ping / TPS", "Minimal status readout with no branding.",
-                    new HudPlacement(HudAnchor.TOP_RIGHT, 8, 8, 1.0f, 1.0f, HudStyle.COMPACT, false));
-        }
-
-        private String line() {
-            SkyBlockContext ctx = PixlyClient.parsers().context();
-            return ctx.fps() + " FPS  •  " + ctx.pingMs() + "ms  •  " + String.format("%.1f TPS", ctx.estimatedTps());
-        }
-
-        @Override
-        public int width(Font font, boolean demo) {
-            return font.width(line()) + 16;
-        }
-
-        @Override
-        public int height(Font font, boolean demo) {
-            return 18;
-        }
-
-        @Override
-        public void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dt) {
-            String t = line();
-            drawCardFrame(g, x, y, width(font, demo), 18);
-            g.text(font, t, x + 8, y + 5, ThemeManager.textMuted(), false);
-        }
+    public static HudElement createPerformanceStripOverlay() {
+        return new TextLineHudElement(
+                "perf_strip", "FPS / Ping / TPS", "Minimal status readout with no branding.",
+                new HudPlacement(HudAnchor.TOP_RIGHT, 8, 8, 1.0f, 1.0f, HudStyle.COMPACT, false),
+                () -> {
+                    SkyBlockContext ctx = PixlyClient.parsers().context();
+                    return ctx.fps() + " FPS  •  " + ctx.pingMs() + "ms  •  " + String.format("%.1f TPS", ctx.estimatedTps());
+                },
+                () -> true,
+                ThemeManager::textMuted
+        );
     }
 }

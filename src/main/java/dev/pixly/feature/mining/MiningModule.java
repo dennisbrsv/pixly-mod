@@ -8,17 +8,16 @@ import dev.pixly.core.event.EventBus;
 import dev.pixly.core.module.PixlyModule;
 import dev.pixly.core.util.NumberFormatter;
 import dev.pixly.feature.waypoints.WaypointsModule;
+import dev.pixly.parser.ParsedEntity;
 import dev.pixly.parser.ParserEvents;
 import dev.pixly.parser.TabListSnapshot;
 import dev.pixly.ui.hud.HudAnchor;
 import dev.pixly.ui.hud.HudElement;
 import dev.pixly.ui.hud.HudPlacement;
 import dev.pixly.ui.hud.HudStyle;
+import dev.pixly.ui.hud.TextLineHudElement;
 import dev.pixly.ui.render.ToastManager;
-import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.sounds.SoundEvents;
 
 import java.util.ArrayList;
@@ -28,26 +27,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Flagship Mining features modeled after SkyHanni, Skyblocker, and Coleweight:
- * - Fetchur daily item solver
- * - Puzzler arrow-offset solver (pins exact target block waypoint!)
- * - Metal Detector (Mines of Divan) treasure triangulation
- * - Commission tracker + completion chime
- * - Pickaxe ability cooldown tracker
- * - Powder readout overlay
+ * Mining module delegating exact Fetchur, Puzzler, and Metal Detector math to {@link MiningSolvers}.
  */
 public final class MiningModule implements PixlyModule {
-    private static final Pattern TREASURE_DIST = Pattern.compile("TREASURE:\\s*([\\d.]+)m");
     private static final Pattern ABILITY_USED = Pattern.compile("(?i)You used your (.+) Pickaxe Ability!");
     private static final Pattern ABILITY_READY = Pattern.compile("(?i)(.+) is now available!");
-
-    // Known Mines of Divan treasure offsets relative to the center gold/emerald blocks
-    private static final int[][] DIVAN_OFFSETS = {
-            {-38, -22, 26}, {-41, -20, -14}, {26, -21, -25}, {39, -20, 12},
-            {-22, -21, 35}, {15, -20, 40}, {32, -21, -34}, {-14, -20, -37},
-            {-29, -22, 4}, {20, -22, 19}, {4, -22, -29}, {-6, -22, 23},
-            {-19, -21, -18}, {27, -21, 2}, {2, -21, 30}, {-28, -21, -26}
-    };
 
     private BoolSetting fetchurSolver;
     private BoolSetting puzzlerSolver;
@@ -57,11 +41,10 @@ public final class MiningModule implements PixlyModule {
 
     private volatile String activeAbility = "";
     private volatile long abilityReadyAtMs = 0L;
+    private volatile MiningSolvers.BlockCoord minesCenter = null;
     private volatile double lastTreasureDist = -1;
     private volatile String lastCommissionsSummary = "";
-    private volatile String mithrilPowder = "";
     private volatile String gemstonePowder = "";
-    private volatile String glacitePowder = "";
 
     @Override
     public String id() {
@@ -75,7 +58,7 @@ public final class MiningModule implements PixlyModule {
 
     @Override
     public String description() {
-        return "Fetchur, Puzzler, Metal Detector, commissions, powder, and pickaxe abilities.";
+        return "Fetchur, Puzzler, Metal Detector (Keeper triangulation), commissions & abilities.";
     }
 
     @Override
@@ -87,7 +70,7 @@ public final class MiningModule implements PixlyModule {
     public void registerSettings(ConfigManager config) {
         fetchurSolver = config.register(new BoolSetting(
                 "mining.fetchur", ConfigCategory.FEATURES, "Mining",
-                "Fetchur solver", "Decode Fetchur's daily clue and show the exact item needed.",
+                "Fetchur solver", "Decode all 12 Fetchur daily clues and show the exact item needed.",
                 true, "mining", "fetchur", "dwarven", "solver"
         ));
         puzzlerSolver = config.register(new BoolSetting(
@@ -97,7 +80,7 @@ public final class MiningModule implements PixlyModule {
         ));
         metalDetectorSolver = config.register(new BoolSetting(
                 "mining.metal_detector", ConfigCategory.FEATURES, "Mining",
-                "Metal Detector solver", "Triangulate buried Mines of Divan treasures from distance readings.",
+                "Metal Detector solver", "Anchor to Divan Keepers and triangulate all 42 chest positions.",
                 true, "mining", "metal", "detector", "divan", "crystal"
         ));
         commissionAlerts = config.register(new BoolSetting(
@@ -117,63 +100,61 @@ public final class MiningModule implements PixlyModule {
         eventBus.subscribe(ParserEvents.ChatMessageEvent.class, e -> onChat(e.clean()));
         eventBus.subscribe(ParserEvents.ActionBarEvent.class, e -> onActionBar(e.clean()));
         eventBus.subscribe(ParserEvents.TabListUpdateEvent.class, e -> onTab(e.snapshot()));
+        eventBus.subscribe(ParserEvents.EntityScanEvent.class, e -> detectKeeperAnchor(e.entities()));
     }
 
     @Override
     public void onWorldReset() {
+        minesCenter = null;
         lastTreasureDist = -1;
         WaypointsModule.clearTemporary("Puzzler");
         WaypointsModule.clearTemporary("Treasure");
     }
 
     public HudElement createMiningOverlay() {
-        return new HudElement(
+        return new TextLineHudElement(
                 "mining_hud", "Mining",
                 "Commissions, powder, and Pickaxe Ability cooldown.",
-                new HudPlacement(HudAnchor.TOP_LEFT, 8, 50, 1.0f, 1.0f, HudStyle.COMPACT, false)
-        ) {
-            private String line() {
-                StringBuilder sb = new StringBuilder();
-                if (!lastCommissionsSummary.isEmpty()) {
-                    sb.append(lastCommissionsSummary);
+                new HudPlacement(HudAnchor.TOP_LEFT, 8, 50, 1.0f, 1.0f, HudStyle.COMPACT, false),
+                () -> {
+                    StringBuilder sb = new StringBuilder();
+                    if (!lastCommissionsSummary.isEmpty()) sb.append(lastCommissionsSummary);
+                    if (abilityTracker.get() && abilityReadyAtMs > System.currentTimeMillis()) {
+                        long sec = (abilityReadyAtMs - System.currentTimeMillis() + 999) / 1000;
+                        if (sb.length() > 0) sb.append("  •  ");
+                        sb.append(activeAbility.isEmpty() ? "Ability" : activeAbility)
+                                .append(": ").append(NumberFormatter.formatDurationShort(sec));
+                    }
+                    if (!gemstonePowder.isEmpty()) {
+                        if (sb.length() > 0) sb.append("  •  ");
+                        sb.append("Gem: ").append(gemstonePowder);
+                    }
+                    return sb.isEmpty() ? "Mining: idle" : sb.toString();
+                },
+                () -> {
+                    String area = PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT);
+                    return area.contains("dwarven") || area.contains("crystal") || area.contains("glacite")
+                            || area.contains("mines") || area.contains("magma") || area.contains("goblin") || area.contains("mithril");
                 }
-                if (abilityTracker.get() && abilityReadyAtMs > System.currentTimeMillis()) {
-                    long sec = (abilityReadyAtMs - System.currentTimeMillis() + 999) / 1000;
-                    if (sb.length() > 0) sb.append("  •  ");
-                    sb.append(activeAbility.isEmpty() ? "Ability" : activeAbility).append(": ").append(NumberFormatter.formatDurationShort(sec));
-                }
-                if (!gemstonePowder.isEmpty()) {
-                    if (sb.length() > 0) sb.append("  •  ");
-                    sb.append("Gem: ").append(gemstonePowder);
-                }
-                return sb.isEmpty() ? "Mining: idle" : sb.toString();
-            }
+        );
+    }
 
-            @Override
-            public boolean isVisibleInGame() {
-                String area = PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT);
-                boolean inMining = area.contains("dwarven") || area.contains("crystal") || area.contains("glacite")
-                        || area.contains("mines") || area.contains("magma") || area.contains("goblin") || area.contains("mithril");
-                return super.isVisibleInGame() && inMining;
+    private void detectKeeperAnchor(List<ParsedEntity> entities) {
+        if (!metalDetectorSolver.get() || minesCenter != null) {
+            return;
+        }
+        for (ParsedEntity e : entities) {
+            if (e.kind() != ParsedEntity.EntityKind.HOLOGRAM && e.kind() != ParsedEntity.EntityKind.ARMOR_STAND) {
+                continue;
             }
-
-            @Override
-            public int width(Font font, boolean demo) {
-                return Math.max(120, font.width(line()) + 16);
+            MiningSolvers.BlockCoord center = MiningSolvers.computeMinesCenter(
+                    e.cleanName(), (int) Math.floor(e.x()), (int) Math.floor(e.y()), (int) Math.floor(e.z()));
+            if (center != null) {
+                minesCenter = center;
+                ToastManager.push("Divan center anchored", ToastManager.Kind.INFO, 2.0);
+                return;
             }
-
-            @Override
-            public int height(Font font, boolean demo) {
-                return 18;
-            }
-
-            @Override
-            public void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dt) {
-                String t = line();
-                drawCardFrame(g, x, y, width(font, demo), 18);
-                g.text(font, t, x + 8, y + 5, ThemeManager.textPrimary(), false);
-            }
-        };
+        }
     }
 
     private void onTab(TabListSnapshot tab) {
@@ -188,17 +169,15 @@ public final class MiningModule implements PixlyModule {
         }
         TabListSnapshot.TabWidget powders = tab.widgets().get("Powders");
         if (powders != null) {
-            mithrilPowder = powders.keyValues().getOrDefault("Mithril", mithrilPowder);
             gemstonePowder = powders.keyValues().getOrDefault("Gemstone", gemstonePowder);
-            glacitePowder = powders.keyValues().getOrDefault("Glacite", glacitePowder);
         }
     }
 
     private void onActionBar(String clean) {
-        if (!metalDetectorSolver.get()) {
+        if (!metalDetectorSolver.get() || minesCenter == null) {
             return;
         }
-        Matcher m = TREASURE_DIST.matcher(clean);
+        Matcher m = MiningSolvers.TREASURE_PATTERN.matcher(clean);
         if (!m.find()) {
             return;
         }
@@ -207,36 +186,24 @@ public final class MiningModule implements PixlyModule {
             return;
         }
         lastTreasureDist = dist;
-
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {
             return;
         }
-        // Check closest known Mines of Divan offset relative to current area center
-        double px = mc.player.getX();
-        double py = mc.player.getY();
-        double pz = mc.player.getZ();
-        // When standing still, flag candidate distance for triangulation feedback
-        for (int[] off : DIVAN_OFFSETS) {
-            double cx = Math.round(px) + off[0];
-            double cy = Math.round(py) + off[1];
-            double cz = Math.round(pz) + off[2];
-            double candDist = Math.sqrt(Math.pow(cx - px, 2) + Math.pow(cy - py, 2) + Math.pow(cz - pz, 2));
-            if (Math.abs(candDist - dist) < 0.35) {
-                WaypointsModule.pinExternal("Treasure", cx, cy, cz, true);
-                break;
-            }
+        List<MiningSolvers.BlockCoord> matches = MiningSolvers.matchDivanTreasures(
+                minesCenter, mc.player.getX(), mc.player.getY(), mc.player.getZ(), dist);
+        if (matches.size() == 1) {
+            MiningSolvers.BlockCoord chest = matches.getFirst();
+            WaypointsModule.pinExternal("Treasure", chest.x() + 0.5, chest.y() + 1.0, chest.z() + 0.5, true);
         }
     }
 
     private void onChat(String clean) {
         Minecraft mc = Minecraft.getInstance();
-
         if (commissionAlerts.get() && clean.contains("Commission Complete!")) {
             ToastManager.push("Commission complete", ToastManager.Kind.SUCCESS, 3.0);
             if (mc.player != null) mc.player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.7f, 1.35f);
         }
-
         if (abilityTracker.get()) {
             Matcher used = ABILITY_USED.matcher(clean);
             if (used.find()) {
@@ -251,50 +218,18 @@ public final class MiningModule implements PixlyModule {
                 if (mc.player != null) mc.player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.5f);
             }
         }
-
-        if (fetchurSolver.get() && clean.startsWith("[NPC] Fetchur:")) {
-            String answer = solveFetchur(clean.toLowerCase(Locale.ROOT));
+        if (fetchurSolver.get()) {
+            String answer = MiningSolvers.solveFetchur(clean);
             if (answer != null) {
-                ToastManager.push("Fetchur wants: " + answer, ToastManager.Kind.SUCCESS, 5.5);
+                ToastManager.push("Fetchur: " + answer, ToastManager.Kind.SUCCESS, 5.5);
             }
         }
-
-        if (puzzlerSolver.get() && (clean.contains("▲") || clean.contains("▼") || clean.contains("◄") || clean.contains("►"))) {
-            int dx = 0;
-            int dz = 0;
-            for (char ch : clean.toCharArray()) {
-                switch (ch) {
-                    case '▲' -> dz += 1;
-                    case '▼' -> dz -= 1;
-                    case '◄' -> dx += 1;
-                    case '►' -> dx -= 1;
-                }
-            }
-            if (dx != 0 || dz != 0) {
-                int bx = 181 + dx;
-                int by = 195;
-                int bz = 135 + dz;
-                WaypointsModule.pinExternal("Puzzler", bx + 0.5, by + 1.0, bz + 0.5, true);
-                ToastManager.push("Puzzler block: " + bx + ", " + by + ", " + bz, ToastManager.Kind.SUCCESS, 5.0);
+        if (puzzlerSolver.get()) {
+            MiningSolvers.BlockCoord target = MiningSolvers.solvePuzzler(clean);
+            if (target != null) {
+                WaypointsModule.pinExternal("Puzzler", target.x() + 0.5, target.y() + 1.0, target.z() + 0.5, true);
+                ToastManager.push("Puzzler: " + target.x() + ", " + target.y() + ", " + target.z(), ToastManager.Kind.SUCCESS, 5.0);
             }
         }
-    }
-
-    private static String solveFetchur(String lower) {
-        if (lower.contains("yellow") && lower.contains("see through")) return "20x Yellow Stained Glass";
-        if (lower.contains("circular") && lower.contains("around")) return "1x Compass";
-        if (lower.contains("mineral") && lower.contains("cave")) return "20x Mithril";
-        if (lower.contains("explosive") && lower.contains("boom")) return "1x Superboom TNT";
-        if (lower.contains("hot") && lower.contains("sugar")) return "1x Cheap Coffee";
-        if (lower.contains("red") && lower.contains("soft")) return "50x Red Wool";
-        if (lower.contains("wooden") && lower.contains("door")) return "1x Wooden Door";
-        if (lower.contains("bouncy") || lower.contains("rabbit")) return "3x Rabbit's Feet";
-        if (lower.contains("shiny") && lower.contains("yellow")) return "1x Gold Ingot";
-        if (lower.contains("orange") && lower.contains("round")) return "1x Pumpkin";
-        if (lower.contains("fire") && lower.contains("rock")) return "1x Flint and Steel";
-        if (lower.contains("white") && lower.contains("nether")) return "50x Nether Quartz Ore";
-        if (lower.contains("black") && lower.contains("pearl")) return "16x Ender Pearl";
-        if (lower.contains("shoot") && lower.contains("sky")) return "1x Firework Rocket";
-        return null;
     }
 }

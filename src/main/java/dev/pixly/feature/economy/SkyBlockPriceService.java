@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 public final class SkyBlockPriceService {
     private static final Logger LOGGER = LoggerFactory.getLogger("SkyBlockPrices");
     private static final String BAZAAR_URL = "https://api.hypixel.net/v2/skyblock/bazaar";
-    private static final String LBIN_URL = "https://moulberry.codes/lowestbin.json";
+    private static final String LBIN_URL = "https://lb.tricked.pro/lowestbins";
     private static final String USER_AGENT = "pixly-skyblock/1.0";
 
     public record BazaarPrice(double instaBuy, double instaSell, long buyVolume, long sellVolume) {
