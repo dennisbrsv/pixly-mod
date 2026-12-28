@@ -47,22 +47,34 @@ public final class ScreenshotShowcaseController {
             case 0 -> {
                 PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
-                mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(new BackdropScreen(), ConfigCategory.FEATURES)));
+                mc.execute(() -> {
+                    PixlyConfigScreen scr = new PixlyConfigScreen(new BackdropScreen(), ConfigCategory.FEATURES);
+                    scr.setActiveFeatureGroup("Dungeons");
+                    mc.gui.setScreen(scr);
+                });
                 phase++;
                 waitFrames = 0;
             }
-            case 1 -> captureAndAdvance(mc, "ui_features_dark.png", () -> {
+            case 1 -> captureAndAdvance(mc, "ui_island_dungeons.png", () -> {
+                if (mc.gui.screen() instanceof PixlyConfigScreen s) {
+                    s.setActiveFeatureGroup("Mining");
+                }
+            });
+            case 2 -> captureAndAdvance(mc, "ui_island_mining.png", () -> {
                 PixlyClient.settings().theme.set(PixlyTheme.LIGHT);
                 PixlyClient.syncRuntimeSettings();
+                if (mc.gui.screen() instanceof PixlyConfigScreen s) {
+                    s.setActiveFeatureGroup("Hub");
+                }
             });
-            case 2 -> captureAndAdvance(mc, "ui_features_light.png", () -> {
+            case 3 -> captureAndAdvance(mc, "ui_island_hub_light.png", () -> {
                 PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
                 if (mc.gui.screen() instanceof PixlyConfigScreen s) {
                     s.setActiveCategory(ConfigCategory.HUD);
                 }
             });
-            case 3 -> captureAndAdvance(mc, "ui_hud_tab_features.png", () -> {
+            case 4 -> captureAndAdvance(mc, "ui_hud_islands.png", () -> {
                 PixlyClient.LOGGER.info("Screenshots saved to {}", OUT_DIR.toAbsolutePath());
                 mc.stop();
             });

@@ -41,6 +41,7 @@ public final class PixlyConfigScreen extends Screen {
     private final Screen parent;
     private final ConfigManager config;
     private ConfigCategory activeCategory = ConfigCategory.MODS;
+    private String activeFeatureGroup = "All";
 
     private String searchQuery = "";
     private boolean searchFocused = false;
@@ -64,6 +65,12 @@ public final class PixlyConfigScreen extends Screen {
         this.parent = parent;
         this.config = PixlyClient.config();
         this.activeCategory = initialCategory == null ? ConfigCategory.MODS : initialCategory;
+    }
+
+    public void setActiveFeatureGroup(String group) {
+        this.activeFeatureGroup = (group == null || group.isBlank()) ? "All" : group;
+        this.scrollTarget = 0f;
+        this.scrollOffset = 0f;
     }
 
     public void setActiveCategory(ConfigCategory category) {
@@ -142,7 +149,7 @@ public final class PixlyConfigScreen extends Screen {
         // Content body
         switch (activeCategory) {
             case MODS -> renderModsTab(g, mouseX, mouseY);
-            case FEATURES -> renderSettingsTab(g, ConfigCategory.FEATURES, mouseX, mouseY);
+            case FEATURES -> renderFeaturesTab(g, mouseX, mouseY);
             case GENERAL -> renderSettingsTab(g, ConfigCategory.GENERAL, mouseX, mouseY);
             case HUD -> renderHudTab(g, mouseX, mouseY);
         }
@@ -384,8 +391,58 @@ public final class PixlyConfigScreen extends Screen {
         g.text(this.font, PixlyRenderer.trimToWidth(this.font, sub, textMaxW), cbX + 20, y + 19, ThemeManager.textDim(), false);
     }
 
+    private void renderFeaturesTab(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        List<Setting<?>> all = config.byCategory(ConfigCategory.FEATURES);
+        List<String> groups = new ArrayList<>();
+        groups.add("All");
+        for (Setting<?> s : all) {
+            if (!groups.contains(s.group())) {
+                groups.add(s.group());
+            }
+        }
+
+        // Compact flat island filter bar (wraps cleanly to 2 lines if needed)
+        int fx = bodyX;
+        int fy = bodyY;
+        int pillH = 16;
+        int gap = 4;
+        for (String grp : groups) {
+            int pw = this.font.width(grp) + 12;
+            if (fx + pw > bodyX + bodyW && fx > bodyX) {
+                fx = bodyX;
+                fy += pillH + gap;
+            }
+            boolean active = grp.equals(activeFeatureGroup);
+            boolean hover = PixlyRenderer.isHovered(mouseX, mouseY, fx, fy, pw, pillH);
+            int bg = active ? ThemeManager.accent() : (hover ? ThemeManager.surfaceElevated() : ThemeManager.surface());
+            int border = active ? ThemeManager.accent() : ThemeManager.border();
+            PixlyRenderer.drawPanel(g, fx, fy, pw, pillH, 3, bg, border);
+            g.text(this.font, grp, fx + 6, fy + 4, active ? 0xFFFFFFFF : ThemeManager.textMuted(), false);
+            String finalGrp = grp;
+            clickZones.add(new ClickZone(fx, fy, pw, pillH, () -> setActiveFeatureGroup(finalGrp)));
+            fx += pw + gap;
+        }
+
+        int listTop = fy + pillH + 10;
+        int listHeight = bodyY + bodyH - listTop;
+        if (listHeight < 20) {
+            return;
+        }
+
+        List<Setting<?>> filtered = "All".equals(activeFeatureGroup)
+                ? all
+                : all.stream().filter(s -> activeFeatureGroup.equals(s.group())).toList();
+
+        renderSettingsRegion(g, filtered, bodyX, listTop, bodyW, listHeight, mouseX, mouseY);
+    }
+
     private void renderSettingsTab(GuiGraphicsExtractor g, ConfigCategory category, int mouseX, int mouseY) {
-        List<Setting<?>> list = config.byCategory(category);
+        renderSettingsRegion(g, config.byCategory(category), bodyX, bodyY, bodyW, bodyH, mouseX, mouseY);
+    }
+
+    private void renderSettingsRegion(
+            GuiGraphicsExtractor g, List<Setting<?>> list, int rx, int ry, int rw, int rh, int mouseX, int mouseY
+    ) {
         Map<String, List<Setting<?>>> grouped = new LinkedHashMap<>();
         for (Setting<?> s : list) {
             if (s.isVisible()) {
@@ -393,31 +450,31 @@ public final class PixlyConfigScreen extends Screen {
             }
         }
 
-        g.enableScissor(bodyX, bodyY, bodyX + bodyW, bodyY + bodyH);
-        int y = bodyY - Math.round(scrollOffset);
+        g.enableScissor(rx, ry, rx + rw, ry + rh);
+        int y = ry - Math.round(scrollOffset);
         int startY = y;
 
         for (Map.Entry<String, List<Setting<?>>> group : grouped.entrySet()) {
-            g.text(this.font, group.getKey(), bodyX + 2, y + 2, ThemeManager.textMuted(), false);
+            g.text(this.font, group.getKey(), rx + 2, y + 2, ThemeManager.textMuted(), false);
             y += 14;
 
             List<Setting<?>> items = group.getValue();
             int cardH = items.size() * ROW_H;
-            PixlyRenderer.drawPanel(g, bodyX, y, bodyW, cardH, 4, ThemeManager.surface(), ThemeManager.border());
+            PixlyRenderer.drawPanel(g, rx, y, rw, cardH, 4, ThemeManager.surface(), ThemeManager.border());
 
             for (int i = 0; i < items.size(); i++) {
                 Setting<?> s = items.get(i);
-                renderSettingRow(g, s, bodyX + 1, y + i * ROW_H, bodyW - 2, ROW_H, i < items.size() - 1, mouseX, mouseY);
+                renderSettingRow(g, s, rx + 1, y + i * ROW_H, rw - 2, ROW_H, i < items.size() - 1, mouseX, mouseY);
             }
             y += cardH + 14;
         }
 
         int totalH = y - startY;
-        maxScroll = Math.max(0f, totalH - bodyH);
+        maxScroll = Math.max(0f, totalH - rh);
         scrollTarget = Math.max(0f, Math.min(maxScroll, scrollTarget));
         g.disableScissor();
 
-        renderScrollbar(g, bodyX + bodyW - 3, bodyY + 2, bodyH - 4, totalH);
+        renderScrollbar(g, rx + rw - 3, ry + 2, rh - 4, totalH);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -483,35 +540,49 @@ public final class PixlyConfigScreen extends Screen {
         }));
         y += 28;
 
+        // Overlays list (scrollable when many island overlays are registered)
         List<HudElement> overlays = PixlyClient.hud().all();
+        int listH = Math.min(bodyH - 132, Math.max(64, overlays.size() * ROW_H));
         if (overlays.isEmpty()) {
-            PixlyRenderer.drawPanel(g, bodyX, y, bodyW, 64, 4, ThemeManager.surface(), ThemeManager.border());
+            PixlyRenderer.drawPanel(g, bodyX, y, bodyW, 56, 4, ThemeManager.surface(), ThemeManager.border());
             String msg = "No overlays registered yet.";
-            int mw = this.font.width(msg);
-            g.text(this.font, msg, bodyX + (bodyW - mw) / 2, y + 28, ThemeManager.textDim(), false);
-            y += 78;
+            g.text(this.font, msg, bodyX + (bodyW - this.font.width(msg)) / 2, y + 24, ThemeManager.textDim(), false);
+            y += 70;
+            maxScroll = 0f;
+            scrollTarget = 0f;
         } else {
-            int cardH = overlays.size() * ROW_H;
-            PixlyRenderer.drawPanel(g, bodyX, y, bodyW, cardH, 4, ThemeManager.surface(), ThemeManager.border());
+            int totalH = overlays.size() * ROW_H;
+            maxScroll = Math.max(0f, totalH - listH);
+            scrollTarget = Math.max(0f, Math.min(maxScroll, scrollTarget));
+            PixlyRenderer.drawPanel(g, bodyX, y, bodyW, listH, 4, ThemeManager.surface(), ThemeManager.border());
+            g.enableScissor(bodyX + 1, y + 1, bodyX + bodyW - 1, y + listH - 1);
+            int ry = y + 1 - Math.round(scrollOffset);
             for (int i = 0; i < overlays.size(); i++) {
                 HudElement el = overlays.get(i);
-                int ry = y + i * ROW_H;
-                if (i < overlays.size() - 1) {
-                    PixlyRenderer.drawDivider(g, bodyX + 12, ry + ROW_H - 1, bodyW - 24, ThemeManager.border());
+                if (ry + ROW_H >= y && ry <= y + listH) {
+                    if (i < overlays.size() - 1) {
+                        PixlyRenderer.drawDivider(g, bodyX + 12, ry + ROW_H - 1, bodyW - 24, ThemeManager.border());
+                    }
+                    g.text(this.font, el.name(), bodyX + 12, ry + 7, ThemeManager.textPrimary(), false);
+                    g.text(this.font, PixlyRenderer.trimToWidth(this.font, el.description(), bodyW - 76),
+                            bodyX + 12, ry + 19, ThemeManager.textDim(), false);
+                    int bw = 42;
+                    int bx = bodyX + bodyW - bw - 12;
+                    int by = ry + (ROW_H - 18) / 2;
+                    PixlyRenderer.drawButton(g, this.font, bx, by, bw, 18, el.placement().enabled ? "On" : "Off",
+                            el.placement().enabled, true, mouseX, mouseY);
+                    if (by >= y && by + 18 <= y + listH) {
+                        clickZones.add(new ClickZone(bx, by, bw, 18, () -> {
+                            el.placement().enabled = !el.placement().enabled;
+                            PixlyClient.hud().save();
+                        }));
+                    }
                 }
-                g.text(this.font, el.name(), bodyX + 12, ry + 7, ThemeManager.textPrimary(), false);
-                g.text(this.font, el.description(), bodyX + 12, ry + 19, ThemeManager.textDim(), false);
-                int bw = 42;
-                int bx = bodyX + bodyW - bw - 12;
-                int by = ry + (ROW_H - 18) / 2;
-                PixlyRenderer.drawButton(g, this.font, bx, by, bw, 18, el.placement().enabled ? "On" : "Off",
-                        el.placement().enabled, true, mouseX, mouseY);
-                clickZones.add(new ClickZone(bx, by, bw, 18, () -> {
-                    el.placement().enabled = !el.placement().enabled;
-                    PixlyClient.hud().save();
-                }));
+                ry += ROW_H;
             }
-            y += cardH + 14;
+            g.disableScissor();
+            renderScrollbar(g, bodyX + bodyW - 4, y + 3, listH - 6, totalH);
+            y += listH + 12;
         }
 
         // HUD settings below
@@ -526,8 +597,6 @@ public final class PixlyConfigScreen extends Screen {
                         i < hudSettings.size() - 1, mouseX, mouseY);
             }
         }
-        maxScroll = 0f;
-        scrollTarget = 0f;
     }
 
     private void renderScrollbar(GuiGraphicsExtractor g, int trackX, int trackY, int trackH, int totalH) {
