@@ -114,7 +114,7 @@ public final class PixlyClient implements ClientModInitializer {
         hudManager.register(foraging.createForagingOverlay());
         hudManager.register(new AllIslandsOverlays.CompactVitalsOverlay());
         hudManager.register(new AllIslandsOverlays.PurseTrackerOverlay());
-        hudManager.register(new AllIslandsOverlays.PerformanceStripOverlay());
+        hudManager.register(AllIslandsOverlays.createPerformanceStripOverlay());
         hudManager.load();
 
         updaterService = new ModrinthUpdaterService(configDir);

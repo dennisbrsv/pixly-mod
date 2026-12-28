@@ -48,6 +48,13 @@ public final class ParserHub {
     private volatile int scanIntervalTicks = 5;
     private volatile boolean mockPreviewActive = false;
 
+    // Authoritative Hypixel Mod API state (when available)
+    private volatile boolean apiOnHypixel = false;
+    private volatile boolean apiOnSkyBlock = false;
+    private volatile String apiServerName = "";
+    private volatile String apiMode = "";
+    private volatile String apiMap = "";
+
     private long tickCount = 0L;
     private long lastTimePacketMs = 0L;
     private double estimatedTps = 20.0;
@@ -77,6 +84,16 @@ public final class ParserHub {
 
     public void setMockPreviewActive(boolean active) {
         this.mockPreviewActive = active;
+    }
+
+    public void setAuthoritativeLocation(
+            boolean onHypixel, boolean onSkyBlock, String serverName, String mode, String map
+    ) {
+        this.apiOnHypixel = onHypixel;
+        this.apiOnSkyBlock = onSkyBlock;
+        this.apiServerName = serverName == null ? "" : serverName;
+        this.apiMode = mode == null ? "" : mode;
+        this.apiMap = map == null ? "" : map;
     }
 
     public boolean isMockPreviewActive() {
@@ -150,6 +167,9 @@ public final class ParserHub {
         lastArea = "";
         lastTimePacketMs = 0L;
         estimatedTps = 20.0;
+        apiServerName = "";
+        apiMode = "";
+        apiMap = "";
         eventBus.post(new ParserEvents.WorldResetEvent());
     }
 
@@ -191,14 +211,17 @@ public final class ParserHub {
     private void rebuildContext(Minecraft client) {
         ServerData serverData = client.getCurrentServer();
         String address = serverData != null ? serverData.ip : "singleplayer";
-        boolean onHypixel = address.toLowerCase(Locale.ROOT).contains("hypixel.net");
-        boolean onSkyBlock = scoreboard.skyBlockDetected() || tabList.widgets().containsKey("Profile");
+        boolean onHypixel = apiOnHypixel || address.toLowerCase(Locale.ROOT).contains("hypixel.net");
+        boolean onSkyBlock = apiOnSkyBlock || scoreboard.skyBlockDetected() || tabList.widgets().containsKey("Profile");
 
         String area = !scoreboard.area().isEmpty() ? scoreboard.area()
-                : !tabList.area().isEmpty() ? tabList.area() : "Overworld";
-        String island = !tabList.area().isEmpty() ? tabList.area()
+                : !tabList.area().isEmpty() ? tabList.area()
+                : !apiMap.isEmpty() ? apiMap : "Overworld";
+        String island = !apiMode.isEmpty() ? apiMode
+                : !tabList.area().isEmpty() ? tabList.area()
                 : (onSkyBlock ? area : "Singleplayer");
-        String serverCode = !scoreboard.serverCode().isEmpty() ? scoreboard.serverCode() : tabList.serverId();
+        String serverCode = !apiServerName.isEmpty() ? apiServerName
+                : !scoreboard.serverCode().isEmpty() ? scoreboard.serverCode() : tabList.serverId();
         String profile = !tabList.profileName().isEmpty() ? tabList.profileName() : "Main";
 
         String activeEvent = "";

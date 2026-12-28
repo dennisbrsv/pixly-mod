@@ -69,6 +69,14 @@ dependencies {
     implementation("eu.pb4:placeholder-api:$placeholderApiVersion")
     compileOnly("moe.nea:neurepoparser:1.12.0")
     compileOnly("com.terraformersmc:modmenu:$modmenuVersion")
+
+    testImplementation(platform("org.junit:junit-bom:5.11.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 loom {

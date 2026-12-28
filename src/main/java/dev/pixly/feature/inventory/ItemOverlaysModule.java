@@ -12,6 +12,7 @@ import dev.pixly.parser.ParsedItem;
 import dev.pixly.ui.render.PixlyRenderer;
 import dev.pixly.ui.render.ToastManager;
 import dev.pixly.ui.theme.ThemeManager;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -306,7 +307,7 @@ public final class ItemOverlaysModule implements PixlyModule {
     }
 
     private static boolean keyMatchesDrop(Minecraft client, int key) {
-        return key == InputConstants.KEY_Q || key == client.options.keyDrop.getDefaultKey().getValue();
+        return key == KeyMappingHelper.getBoundKeyOf(client.options.keyDrop).getValue();
     }
 
     private static boolean isValuable(ParsedItem item) {

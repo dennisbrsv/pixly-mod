@@ -12,11 +12,9 @@ import dev.pixly.ui.hud.HudAnchor;
 import dev.pixly.ui.hud.HudElement;
 import dev.pixly.ui.hud.HudPlacement;
 import dev.pixly.ui.hud.HudStyle;
+import dev.pixly.ui.hud.TextLineHudElement;
 import dev.pixly.ui.render.ToastManager;
-import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.sounds.SoundEvents;
 
 /**
@@ -80,40 +78,18 @@ public final class CrimsonModule implements PixlyModule {
     }
 
     public HudElement createKuudraOverlay() {
-        return new HudElement(
+        return new TextLineHudElement(
                 "kuudra_hud", "Kuudra Timer",
                 "Current Kuudra phase and elapsed run time.",
-                new HudPlacement(HudAnchor.TOP_LEFT, 8, 116, 1.0f, 1.0f, HudStyle.COMPACT, false)
-        ) {
-            private String line() {
-                long now = System.currentTimeMillis();
-                long totalSec = kuudraStartMs > 0 ? (now - kuudraStartMs) / 1000 : 0;
-                long phaseSec = phaseStartMs > 0 ? (now - phaseStartMs) / 1000 : 0;
-                return "Kuudra: " + kuudraPhase + " (" + phaseSec + "s)  •  Total " + NumberFormatter.formatDurationShort(totalSec);
-            }
-
-            @Override
-            public boolean isVisibleInGame() {
-                return super.isVisibleInGame() && !kuudraPhase.isEmpty();
-            }
-
-            @Override
-            public int width(Font font, boolean demo) {
-                return Math.max(120, font.width(line()) + 16);
-            }
-
-            @Override
-            public int height(Font font, boolean demo) {
-                return 18;
-            }
-
-            @Override
-            public void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dt) {
-                String t = line();
-                drawCardFrame(g, x, y, width(font, demo), 18);
-                g.text(font, t, x + 8, y + 5, ThemeManager.textPrimary(), false);
-            }
-        };
+                new HudPlacement(HudAnchor.TOP_LEFT, 8, 116, 1.0f, 1.0f, HudStyle.COMPACT, false),
+                () -> {
+                    long now = System.currentTimeMillis();
+                    long totalSec = kuudraStartMs > 0 ? (now - kuudraStartMs) / 1000 : 0;
+                    long phaseSec = phaseStartMs > 0 ? (now - phaseStartMs) / 1000 : 0;
+                    return "Kuudra: " + kuudraPhase + " (" + phaseSec + "s)  •  Total " + NumberFormatter.formatDurationShort(totalSec);
+                },
+                () -> !kuudraPhase.isEmpty()
+        );
     }
 
     private void onChat(String clean) {

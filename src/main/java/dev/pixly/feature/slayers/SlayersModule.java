@@ -14,15 +14,15 @@ import dev.pixly.ui.hud.HudAnchor;
 import dev.pixly.ui.hud.HudElement;
 import dev.pixly.ui.hud.HudPlacement;
 import dev.pixly.ui.hud.HudStyle;
+import dev.pixly.ui.hud.TextLineHudElement;
 import dev.pixly.ui.render.ToastManager;
-import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.sounds.SoundEvents;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Flagship Slayers & Combat features modeled after SkyHanni and Skyblocker:
@@ -45,6 +45,7 @@ public final class SlayersModule implements PixlyModule {
     private volatile int zealotsSinceEye = 0;
     private volatile int totalEyes = 0;
     private volatile int totalZealots = 0;
+    private final Set<Integer> seenZealotIds = new HashSet<>();
 
     @Override
     public String id() {
@@ -92,50 +93,38 @@ public final class SlayersModule implements PixlyModule {
         eventBus.subscribe(ParserEvents.ChatMessageEvent.class, e -> onChat(e.clean()));
     }
 
+    @Override
+    public void onWorldReset() {
+        seenZealotIds.clear();
+        bossSpawnMs = 0L;
+        blazeAttunement = "";
+        alertedBeacon = false;
+    }
+
     public HudElement createSlayerOverlay() {
-        return new HudElement(
+        return new TextLineHudElement(
                 "slayer_hud", "Slayer & Zealots",
                 "Active boss progress, TTK, and Zealot eye counter.",
-                new HudPlacement(HudAnchor.TOP_LEFT, 8, 94, 1.0f, 1.0f, HudStyle.COMPACT, false)
-        ) {
-            private String line() {
-                if (!currentBoss.isEmpty()) {
-                    StringBuilder sb = new StringBuilder(currentBoss);
-                    if (!progress.isEmpty()) sb.append("  •  ").append(progress);
-                    if (lastKillDurationMs > 0) sb.append("  •  TTK ").append(String.format(Locale.US, "%.1fs", lastKillDurationMs / 1000.0));
-                    if (!blazeAttunement.isEmpty()) sb.append("  •  ").append(blazeAttunement);
-                    return sb.toString();
+                new HudPlacement(HudAnchor.TOP_LEFT, 8, 94, 1.0f, 1.0f, HudStyle.COMPACT, false),
+                () -> {
+                    if (!currentBoss.isEmpty()) {
+                        StringBuilder sb = new StringBuilder(currentBoss);
+                        if (!progress.isEmpty()) sb.append("  •  ").append(progress);
+                        if (lastKillDurationMs > 0) sb.append("  •  TTK ").append(String.format(Locale.US, "%.1fs", lastKillDurationMs / 1000.0));
+                        if (!blazeAttunement.isEmpty()) sb.append("  •  ").append(blazeAttunement);
+                        return sb.toString();
+                    }
+                    if (zealotCounter.get() && PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("end")) {
+                        String avg = totalEyes > 0 ? String.format(Locale.US, " (avg %.0f)", (double) totalZealots / totalEyes) : "";
+                        return "Zealots: " + zealotsSinceEye + "  •  Eyes: " + totalEyes + avg;
+                    }
+                    return "Slayer: idle";
+                },
+                () -> {
+                    boolean inEnd = PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("end");
+                    return !currentBoss.isEmpty() || (zealotCounter.get() && inEnd);
                 }
-                if (zealotCounter.get() && PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("end")) {
-                    String avg = totalEyes > 0 ? String.format(Locale.US, " (avg %.0f)", (double) totalZealots / totalEyes) : "";
-                    return "Zealots: " + zealotsSinceEye + "  •  Eyes: " + totalEyes + avg;
-                }
-                return "Slayer: idle";
-            }
-
-            @Override
-            public boolean isVisibleInGame() {
-                boolean inEnd = PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("end");
-                return super.isVisibleInGame() && (!currentBoss.isEmpty() || (zealotCounter.get() && inEnd));
-            }
-
-            @Override
-            public int width(Font font, boolean demo) {
-                return Math.max(110, font.width(line()) + 16);
-            }
-
-            @Override
-            public int height(Font font, boolean demo) {
-                return 18;
-            }
-
-            @Override
-            public void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dt) {
-                String t = line();
-                drawCardFrame(g, x, y, width(font, demo), 18);
-                g.text(font, t, x + 8, y + 5, ThemeManager.textPrimary(), false);
-            }
-        };
+        );
     }
 
     private void onScoreboard(ScoreboardSnapshot sb) {
@@ -165,6 +154,25 @@ public final class SlayersModule implements PixlyModule {
     }
 
     private void onEntities(List<ParsedEntity> entities) {
+        // Track real Zealot kills via dead/disappearing Zealot entity IDs while in The End
+        if (zealotCounter.get() && PixlyClient.parsers().context().area().toLowerCase(Locale.ROOT).contains("end")) {
+            Set<Integer> aliveZealots = new HashSet<>();
+            for (ParsedEntity e : entities) {
+                if (e.cleanName().toLowerCase(Locale.ROOT).contains("zealot")) {
+                    if (e.maxHealth() > 0 && e.health() <= 0) {
+                        if (seenZealotIds.remove(e.entityId())) {
+                            zealotsSinceEye++;
+                            totalZealots++;
+                        }
+                    } else {
+                        aliveZealots.add(e.entityId());
+                        seenZealotIds.add(e.entityId());
+                    }
+                }
+            }
+            seenZealotIds.retainAll(aliveZealots);
+        }
+
         if (!phaseAlerts.get() || currentBoss.isEmpty()) {
             return;
         }
@@ -204,9 +212,6 @@ public final class SlayersModule implements PixlyModule {
             ToastManager.push("Special Zealot spawned!", ToastManager.Kind.SUCCESS, 3.5);
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null) mc.player.playSound(SoundEvents.PLAYER_LEVELUP, 0.7f, 1.4f);
-        } else if (clean.contains("Zealot") && clean.contains("+")) {
-            zealotsSinceEye++;
-            totalZealots++;
         }
     }
 }
