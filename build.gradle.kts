@@ -21,6 +21,8 @@ val modName: String = providers.gradleProperty("mod_name").get()
 val loaderVersion: String = providers.gradleProperty("loader_version").get()
 val fabricApiVersion: String = vProp("fabric_api_version")
 val modmenuVersion: String = vProp("modmenu_version")
+val placeholderApiVersion: String = vProp("placeholder_api_version")
+val hypixelModApiFabricVersion: String = vProp("hypixel_mod_api_fabric_version")
 val minecraftDependency: String = vProp("minecraft_dependency")
 val javaVersion: Int = vProp("java_version").toInt()
 
@@ -39,12 +41,33 @@ repositories {
     maven("https://maven.terraformersmc.com/releases/") {
         name = "TerraformersMC"
     }
+    maven("https://maven.nucleoid.xyz/") {
+        name = "Nucleoid"
+    }
+    maven("https://repo.hypixel.net/repository/Hypixel/") {
+        name = "Hypixel"
+    }
+    maven("https://api.modrinth.com/maven/") {
+        name = "Modrinth"
+        content {
+            includeGroup("maven.modrinth")
+        }
+    }
+    maven("https://repo.nea.moe/releases/") {
+        name = "Nea"
+    }
 }
 
 dependencies {
     minecraft("com.mojang:minecraft:$mcVersion")
     implementation("net.fabricmc:fabric-loader:$loaderVersion")
     implementation("net.fabricmc.fabric-api:fabric-api:$fabricApiVersion")
+
+    // Ecosystem APIs wired for future SkyBlock features
+    implementation("maven.modrinth:hypixel-mod-api:$hypixelModApiFabricVersion")
+    implementation("net.hypixel:mod-api:1.0.3")
+    implementation("eu.pb4:placeholder-api:$placeholderApiVersion")
+    compileOnly("moe.nea:neurepoparser:1.12.0")
     compileOnly("com.terraformersmc:modmenu:$modmenuVersion")
 }
 

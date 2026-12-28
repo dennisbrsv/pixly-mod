@@ -1,15 +1,13 @@
 package dev.pixly.ui.hud;
 
-import dev.pixly.core.util.ColorUtils;
 import dev.pixly.ui.render.PixlyRenderer;
 import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
- * Base class for every modular Pixly HUD overlay.
- * Future features register a subclass with {@link HudManager} and automatically inherit
- * persistence, snapping drag-and-drop editing, scaling, opacity, and 4 card styles.
+ * Base class for feature-registered overlays.
+ * Future features register subclasses with {@link HudManager}.
  */
 public abstract class HudElement {
     private final String id;
@@ -60,41 +58,8 @@ public abstract class HudElement {
 
     public abstract void render(GuiGraphicsExtractor g, Font font, int x, int y, boolean demo, float dtSeconds);
 
-    /**
-     * Draws the styled card shell matching the element's selected {@link HudStyle}.
-     */
-    protected void drawCardFrame(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean accentLeftBar) {
-        float op = placement.opacity;
-        int r = Math.min(ThemeManager.cornerRadius(), Math.min(w, h) / 2);
-        switch (placement.style) {
-            case GLASS -> {
-                PixlyRenderer.drawGlassCard(g, x, y, w, h, r, op, false, false);
-                if (accentLeftBar && h > 16) {
-                    int barH = h - 14;
-                    PixlyRenderer.fillRoundedGradient(
-                            g, x + 1, y + 7, 2, barH, 1,
-                            ColorUtils.withAlphaF(ThemeManager.accentLight(), 0.9f * op),
-                            ColorUtils.withAlphaF(ThemeManager.accent(), 0.7f * op)
-                    );
-                }
-            }
-            case BORDERED -> {
-                PixlyRenderer.fillRoundedRect(g, x, y, w, h, r,
-                        ColorUtils.withAlphaF(ThemeManager.bgDeep(), 0.62f * op));
-                PixlyRenderer.drawRoundedBorder(g, x, y, w, h, r,
-                        ColorUtils.withAlphaF(ThemeManager.accent(), 0.85f * op));
-            }
-            case MINIMAL -> {
-                PixlyRenderer.fillRoundedRect(g, x, y, w, h, Math.max(4, r - 2),
-                        ColorUtils.withAlphaF(0xFF000000, 0.34f * op));
-            }
-            case COMPACT -> {
-                PixlyRenderer.fillRoundedRect(g, x, y, w, h, Math.max(4, r - 2),
-                        ColorUtils.withAlphaF(ThemeManager.surface(), 0.78f * op));
-                PixlyRenderer.drawRoundedBorder(g, x, y, w, h, Math.max(4, r - 2),
-                        ColorUtils.withAlphaF(ThemeManager.borderBright(), 0.45f * op));
-            }
-        }
+    protected void drawCardFrame(GuiGraphicsExtractor g, int x, int y, int w, int h) {
+        PixlyRenderer.drawPanel(g, x, y, w, h, 4, ThemeManager.surface(), ThemeManager.border());
     }
 
     public int scaledWidth(Font font, boolean demo, float globalScale) {

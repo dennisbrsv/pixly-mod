@@ -2,6 +2,7 @@ package dev.pixly.dev;
 
 import dev.pixly.PixlyClient;
 import dev.pixly.core.config.ConfigCategory;
+import dev.pixly.feature.updater.ManagedModEntry;
 import dev.pixly.ui.config.PixlyConfigScreen;
 import dev.pixly.ui.hud.HudEditorScreen;
 import dev.pixly.ui.theme.PixlyTheme;
@@ -14,12 +15,10 @@ import net.minecraft.network.chat.Component;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
- * Opt-in automated visual verification driver.
- * Activated ONLY when JVM property {@code -Dpixly.screenshotMode=true} is passed.
- * Captures real rendered frames of the Config GUI, Theme variants, HUD Editor, and HUD Overlays,
- * then exits cleanly so visuals can be inspected directly from a live Minecraft client.
+ * Automated UI screenshot driver enabled only via {@code -Dpixly.screenshotMode=true}.
  */
 public final class ScreenshotShowcaseController {
     private static final boolean ENABLED = Boolean.getBoolean("pixly.screenshotMode");
@@ -37,48 +36,48 @@ public final class ScreenshotShowcaseController {
     }
 
     public static void onFrame(Minecraft mc, GuiGraphicsExtractor g) {
-        if (!ENABLED || captureInFlight || mc == null || mc.getWindow() == null) {
+        if (!ENABLED || captureInFlight || mc == null || mc.getWindow() == null || mc.gui.overlay() != null) {
             return;
         }
-        if (mc.gui.overlay() != null) {
-            return; // Wait until loading splash screen finishes
-        }
         waitFrames++;
-        if (waitFrames < 18) {
-            return; // Allow animations & textures to settle cleanly
+        if (waitFrames < 14) {
+            return;
         }
         switch (phase) {
             case 0 -> {
-                PixlyClient.parsers().setMockPreviewActive(true);
-                PixlyClient.settings().theme.set(PixlyTheme.AZURE);
-                PixlyClient.settings().useCustomAccent.set(false);
-                PixlyClient.settings().debugOverlayEnabled.set(true);
+                PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
-                mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(new ShowcaseSceneScreen(), ConfigCategory.OVERVIEW)));
-                advance();
+                PixlyClient.updater().setPreviewEntries(sampleEntries(), "6 files, 5 mapped, 2 updates");
+                mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(new BackdropScreen(), ConfigCategory.MODS)));
+                phase++;
+                waitFrames = 0;
             }
-            case 1 -> captureAndAdvance(mc, "config_overview.png", () -> {
-                if (mc.gui.screen() instanceof PixlyConfigScreen s) {
-                    s.setActiveCategory(ConfigCategory.APPEARANCE);
-                }
-            });
-            case 2 -> captureAndAdvance(mc, "config_appearance_azure.png", () -> {
-                PixlyClient.settings().theme.set(PixlyTheme.AMETHYST);
+            case 1 -> captureAndAdvance(mc, "ui_mods_dark.png", () -> {
+                PixlyClient.settings().theme.set(PixlyTheme.LIGHT);
                 PixlyClient.syncRuntimeSettings();
             });
-            case 3 -> captureAndAdvance(mc, "config_appearance_amethyst.png", () -> {
-                PixlyClient.settings().theme.set(PixlyTheme.AZURE);
+            case 2 -> captureAndAdvance(mc, "ui_mods_light.png", () -> {
+                PixlyClient.settings().theme.set(PixlyTheme.DARK);
                 PixlyClient.syncRuntimeSettings();
                 if (mc.gui.screen() instanceof PixlyConfigScreen s) {
-                    s.setActiveCategory(ConfigCategory.PARSING);
+                    s.setActiveCategory(ConfigCategory.GENERAL);
                 }
             });
-            case 4 -> captureAndAdvance(mc, "config_parsing.png", () ->
-                    mc.gui.setScreen(new HudEditorScreen(new ShowcaseSceneScreen())));
-            case 5 -> captureAndAdvance(mc, "hud_editor.png", () ->
-                    mc.gui.setScreen(new ShowcaseHudScreen()));
-            case 6 -> captureAndAdvance(mc, "hud_ingame.png", () -> {
-                PixlyClient.LOGGER.info("Screenshot showcase complete! Saved to {}", OUT_DIR.toAbsolutePath());
+            case 3 -> captureAndAdvance(mc, "ui_general_dark.png", () -> {
+                PixlyClient.settings().theme.set(PixlyTheme.LIGHT);
+                PixlyClient.syncRuntimeSettings();
+            });
+            case 4 -> captureAndAdvance(mc, "ui_general_light.png", () -> {
+                PixlyClient.settings().theme.set(PixlyTheme.DARK);
+                PixlyClient.syncRuntimeSettings();
+                if (mc.gui.screen() instanceof PixlyConfigScreen s) {
+                    s.setActiveCategory(ConfigCategory.HUD);
+                }
+            });
+            case 5 -> captureAndAdvance(mc, "ui_hud_tab.png", () ->
+                    mc.gui.setScreen(new HudEditorScreen(new BackdropScreen())));
+            case 6 -> captureAndAdvance(mc, "ui_hud_editor.png", () -> {
+                PixlyClient.LOGGER.info("Screenshots saved to {}", OUT_DIR.toAbsolutePath());
                 mc.stop();
             });
             default -> {
@@ -86,12 +85,48 @@ public final class ScreenshotShowcaseController {
         }
     }
 
-    private static void advance() {
-        phase++;
-        waitFrames = 0;
+    private static List<ManagedModEntry> sampleEntries() {
+        ManagedModEntry a = new ManagedModEntry("sodium-fabric-0.7.1+mc26.4.jar", Path.of("sodium.jar"), "", "sodium", "Sodium", "0.7.1");
+        a.source = ManagedModEntry.MappingSource.MODRINTH_HASH;
+        a.status = ManagedModEntry.Status.UPDATE_AVAILABLE;
+        a.latestVersion = "0.7.3";
+        a.downloadUrl = "https://example.invalid/sodium.jar";
+        a.selected = true;
+
+        ManagedModEntry b = new ManagedModEntry("fabric-api-0.169.4+26.4.jar", Path.of("fabric-api.jar"), "", "fabric-api", "Fabric API", "0.169.4+26.4");
+        b.source = ManagedModEntry.MappingSource.MODRINTH_HASH;
+        b.status = ManagedModEntry.Status.UPDATE_AVAILABLE;
+        b.latestVersion = "0.170.1+26.4.1";
+        b.downloadUrl = "https://example.invalid/fabric-api.jar";
+        b.selected = true;
+
+        ManagedModEntry c = new ManagedModEntry("modmenu-22.0.0-rc.3.jar", Path.of("modmenu.jar"), "", "modmenu", "Mod Menu", "22.0.0-rc.3");
+        c.source = ManagedModEntry.MappingSource.MODRINTH_HASH;
+        c.status = ManagedModEntry.Status.UP_TO_DATE;
+        c.latestVersion = "22.0.0-rc.3";
+        c.selected = true;
+
+        ManagedModEntry d = new ManagedModEntry("custom-skyblock-tweaks.jar", Path.of("tweaks.jar"), "", "skyblock-tweaks", "SkyBlock Tweaks", "1.4.2");
+        d.source = ManagedModEntry.MappingSource.MODRINTH_MAPPED;
+        d.status = ManagedModEntry.Status.UP_TO_DATE;
+        d.latestVersion = "1.4.2";
+        d.selected = false;
+
+        ManagedModEntry e = new ManagedModEntry("lithium-fabric-0.18.0.jar", Path.of("lithium.jar"), "", "lithium", "Lithium", "0.18.0");
+        e.source = ManagedModEntry.MappingSource.MODRINTH_HASH;
+        e.status = ManagedModEntry.Status.STAGED;
+        e.latestVersion = "0.18.1";
+        e.selected = true;
+
+        ManagedModEntry f = new ManagedModEntry("local-experimental-mod.jar", Path.of("local.jar"), "", "localexp", "Local Experimental", "0.1.0");
+        f.source = ManagedModEntry.MappingSource.UNMATCHED;
+        f.status = ManagedModEntry.Status.UNMATCHED;
+        f.selected = false;
+
+        return List.of(a, b, e, c, d, f);
     }
 
-    private static void captureAndAdvance(Minecraft mc, String filename, Runnable afterCapture) {
+    private static void captureAndAdvance(Minecraft mc, String filename, Runnable after) {
         captureInFlight = true;
         try {
             Files.createDirectories(OUT_DIR);
@@ -99,82 +134,50 @@ public final class ScreenshotShowcaseController {
             Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget(), image -> {
                 try {
                     image.writeToFile(target);
-                    PixlyClient.LOGGER.info("Saved showcase screenshot: {}", target.getAbsolutePath());
                 } catch (Exception e) {
-                    PixlyClient.LOGGER.error("Failed writing screenshot {}", filename, e);
+                    PixlyClient.LOGGER.error("Failed writing {}", filename, e);
                 } finally {
                     image.close();
                     mc.execute(() -> {
                         captureInFlight = false;
                         phase++;
                         waitFrames = 0;
-                        afterCapture.run();
+                        after.run();
                     });
                 }
             });
         } catch (Exception e) {
-            PixlyClient.LOGGER.error("Failed taking screenshot {}", filename, e);
             captureInFlight = false;
             phase++;
             waitFrames = 0;
         }
     }
 
-    /**
-     * Rich atmospheric backdrop simulating an in-game SkyBlock cavern scene behind GUIs.
-     */
-    public static class ShowcaseSceneScreen extends Screen {
-        public ShowcaseSceneScreen() {
-            super(Component.literal("Pixly Showcase"));
+    private static final class BackdropScreen extends Screen {
+        BackdropScreen() {
+            super(Component.literal(""));
         }
 
         //? if mc26_4 {
         @Override
         public void extractBackground(GuiGraphicsExtractor g) {
-            renderScene(g);
+            g.fill(0, 0, this.width, this.height, 0xFF1C2029);
         }
 
         @Override
         public void extractRenderState(GuiGraphicsExtractor g) {
-            renderScene(g);
+            g.fill(0, 0, this.width, this.height, 0xFF1C2029);
         }
         //?} else {
         /*@Override
         public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float pt) {
-            renderScene(g);
+            g.fill(0, 0, this.width, this.height, 0xFF1C2029);
         }
 
         @Override
         public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float pt) {
-            renderScene(g);
+            g.fill(0, 0, this.width, this.height, 0xFF1C2029);
         }
         *///?}
-
-        protected void renderScene(GuiGraphicsExtractor g) {
-            int w = this.width;
-            int h = this.height;
-            // Smooth atmospheric twilight SkyBlock sky + distant horizon glow (zero harsh rectangles)
-            g.fillGradient(0, 0, w, h, 0xFF0C1A33, 0xFF151226);
-            g.fillGradient(0, h / 2, w, h, 0x00122238, 0xCC060A12);
-            // Subtle distant horizon aurora band
-            g.fillGradient(0, h / 3, w, h * 2 / 3, 0x003B9EFF, 0x223B9EFF);
-            g.fillGradient(0, h * 2 / 3, w, h, 0x223B9EFF, 0x003B9EFF);
-            // Distant twinkling stars
-            int[] stars = {42, 34, 118, 62, 195, 28, 284, 55, 360, 40, 442, 68, 520, 32, 588, 58, 92, 112, 230, 96, 488, 108, 605, 98};
-            for (int i = 0; i < stars.length; i += 2) {
-                g.fill(stars[i], stars[i + 1], stars[i] + 1, stars[i + 1] + 1, 0x88CBE4FF);
-            }
-        }
-    }
-
-    /**
-     * Renders all live HUD overlays over the simulated scene to verify overlay spacing & readability.
-     */
-    public static final class ShowcaseHudScreen extends ShowcaseSceneScreen {
-        @Override
-        protected void renderScene(GuiGraphicsExtractor g) {
-            super.renderScene(g);
-            PixlyClient.hud().renderHud(g);
-        }
     }
 }

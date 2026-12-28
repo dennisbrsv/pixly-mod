@@ -1,6 +1,5 @@
 package dev.pixly.ui.render;
 
-import dev.pixly.core.util.AnimationUtils;
 import dev.pixly.core.util.ColorUtils;
 import dev.pixly.ui.theme.ThemeManager;
 import net.minecraft.client.gui.Font;
@@ -11,7 +10,7 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Spring-animated floating notification toasts rendered inside screens and HUD.
+ * Simple flat notification toasts rendered at the bottom of the screen.
  */
 public final class ToastManager {
     public enum Kind {
@@ -27,13 +26,13 @@ public final class ToastManager {
     }
 
     public static void push(String message, Kind kind) {
-        push(message, kind, 2.4);
+        push(message, kind, 2.5);
     }
 
     public static void push(String message, Kind kind, double durationSeconds) {
         synchronized (TOASTS) {
             TOASTS.add(new ToastEntry(message, kind, PixlyRenderer.nowSeconds(), durationSeconds));
-            while (TOASTS.size() > 4) {
+            while (TOASTS.size() > 3) {
                 TOASTS.removeFirst();
             }
         }
@@ -54,15 +53,11 @@ public final class ToastManager {
                     it.remove();
                     continue;
                 }
-                float in = AnimationUtils.easeOutBack((float) Math.min(1.0, age / 0.25));
-                float out = age > t.durationSec - 0.35 ? (float) ((t.durationSec - age) / 0.35) : 1f;
-                float alpha = ColorUtils.clampF(Math.min((float) (age / 0.15), out));
-
-                int tw = font.width(t.message) + 26;
-                int th = 22;
+                float alpha = age > t.durationSec - 0.3 ? (float) ((t.durationSec - age) / 0.3) : 1f;
+                int tw = font.width(t.message) + 20;
+                int th = 20;
                 int x = (screenW - tw) / 2;
-                int targetY = screenH - 36 - idx * 28;
-                int y = Math.round(targetY + (1f - in) * 18f);
+                int y = screenH - 32 - idx * 24;
 
                 int accent = switch (t.kind) {
                     case SUCCESS -> ThemeManager.positive();
@@ -71,12 +66,13 @@ public final class ToastManager {
                     case INFO -> ThemeManager.accent();
                 };
 
-                PixlyRenderer.fillRoundedRect(g, x, y, tw, th, 11,
-                        ColorUtils.withAlphaF(ThemeManager.surfaceElevated(), 0.94f * alpha));
-                PixlyRenderer.drawRoundedBorder(g, x, y, tw, th, 11,
-                        ColorUtils.withAlphaF(accent, 0.72f * alpha));
-                PixlyRenderer.drawStatusDot(g, x + 11, y + th / 2, 2, ColorUtils.withAlphaF(accent, alpha), false);
-                g.text(font, t.message, x + 19, y + 7, ColorUtils.withAlphaF(ThemeManager.textPrimary(), alpha), false);
+                PixlyRenderer.drawPanel(
+                        g, x, y, tw, th, 4,
+                        ColorUtils.withAlphaF(ThemeManager.surface(), 0.96f * alpha),
+                        ColorUtils.withAlphaF(ThemeManager.borderBright(), alpha)
+                );
+                g.fill(x + 1, y + 4, x + 3, y + th - 4, ColorUtils.withAlphaF(accent, alpha));
+                g.text(font, t.message, x + 10, y + 6, ColorUtils.withAlphaF(ThemeManager.textPrimary(), alpha), false);
                 idx++;
             }
         }
