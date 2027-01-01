@@ -21,6 +21,7 @@ repositories {
 
 dependencies {
     compileOnly("net.fabricmc:fabric-loader:$loaderVersion")
+    compileOnly("net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7")
     compileOnly("com.google.code.gson:gson:2.13.1")
     compileOnly("org.slf4j:slf4j-api:2.0.17")
 }
@@ -40,5 +41,8 @@ tasks.processResources {
     inputs.properties(props)
     filesMatching("fabric.mod.json") {
         expand(props)
+    }
+    from(rootProject.file("src/main/resources/assets/pixly")) {
+        into("assets/pixly")
     }
 }

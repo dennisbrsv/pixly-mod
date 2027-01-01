@@ -21,6 +21,7 @@ import dev.pixly.feature.mining.MiningModule;
 import dev.pixly.feature.rift.RiftModule;
 import dev.pixly.feature.shortcuts.ShortcutsModule;
 import dev.pixly.feature.slayers.SlayersModule;
+import dev.pixly.feature.sync.CloudSyncService;
 import dev.pixly.feature.tooltip.TooltipQolModule;
 import dev.pixly.feature.tracker.AllIslandsOverlays;
 import dev.pixly.feature.updater.ModrinthUpdaterService;
@@ -62,6 +63,7 @@ public final class PixlyClient implements ClientModInitializer {
     private static PixlySettings settings;
     private static HudManager hudManager;
     private static ModrinthUpdaterService updaterService;
+    private static CloudSyncService cloudSyncService;
     private static EconomyModule economyModule;
 
     private static KeyMapping openConfigKey;
@@ -118,6 +120,7 @@ public final class PixlyClient implements ClientModInitializer {
         hudManager.load();
 
         updaterService = new ModrinthUpdaterService(configDir);
+        cloudSyncService = new CloudSyncService(configDir);
         MODULE_MANAGER.initAll(EVENT_BUS);
 
         EVENT_BUS.subscribe(ConfigChangedEvent.class, e -> syncRuntimeSettings());
@@ -211,6 +214,9 @@ public final class PixlyClient implements ClientModInitializer {
         if (hudManager != null) {
             hudManager.save();
         }
+        if (cloudSyncService != null) {
+            cloudSyncService.spawnShutdownApplierIfNeeded();
+        }
     }
 
     public static EventBus eventBus() {
@@ -239,5 +245,9 @@ public final class PixlyClient implements ClientModInitializer {
 
     public static ModrinthUpdaterService updater() {
         return updaterService;
+    }
+
+    public static CloudSyncService cloudSync() {
+        return cloudSyncService;
     }
 }

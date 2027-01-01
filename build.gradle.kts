@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -25,6 +26,40 @@ val placeholderApiVersion: String = vProp("placeholder_api_version")
 val hypixelModApiFabricVersion: String = vProp("hypixel_mod_api_fabric_version")
 val minecraftDependency: String = vProp("minecraft_dependency")
 val javaVersion: Int = vProp("java_version").toInt()
+
+// Read Pixly Cloud Sync build attestation key & server URL from Gradle props, env, or parent .env
+val parentEnv: Map<String, String> = run {
+    val envFile = rootProject.projectDir.parentFile?.resolve(".env")
+    if (envFile != null && envFile.isFile) {
+        envFile.readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+            .associate { line ->
+                val idx = line.indexOf('=')
+                line.substring(0, idx).trim() to line.substring(idx + 1).trim().trim('"', '\'')
+            }
+    } else {
+        emptyMap()
+    }
+}
+val pixlyServerUrl: String = providers.gradleProperty("pixly_server_url").orNull
+    ?: System.getenv("PIXLY_PUBLIC_URL")
+    ?: parentEnv["PIXLY_PUBLIC_URL"]
+    ?: "https://pixly.noemt.dev"
+val pixlyClientKeyRaw: String = providers.gradleProperty("pixly_mod_client_key").orNull
+    ?: System.getenv("PIXLY_MOD_CLIENT_KEY")
+    ?: parentEnv["PIXLY_MOD_CLIENT_KEY"]
+    ?: ""
+val pixlyClientKeyMasked: String = run {
+    if (pixlyClientKeyRaw.isEmpty()) {
+        ""
+    } else {
+        val salt = "px-mod-attest-v1".toByteArray(Charsets.UTF_8)
+        val raw = pixlyClientKeyRaw.toByteArray(Charsets.UTF_8)
+        val out = ByteArray(raw.size) { i -> (raw[i].toInt() xor salt[i % salt.size].toInt()).toByte() }
+        Base64.getEncoder().encodeToString(out)
+    }
+}
 
 group = providers.gradleProperty("maven_group").get()
 version = "$modVersion+$mcVersion"
@@ -133,8 +168,21 @@ tasks.processResources {
         "java_version" to javaVersion.toString()
     )
     inputs.properties(expandProps)
+    inputs.property("pixly_server_url", pixlyServerUrl)
+    inputs.property("pixly_client_key_masked", pixlyClientKeyMasked)
     filesMatching("fabric.mod.json") {
         expand(expandProps)
+    }
+    doLast {
+        val outProps = destinationDir.resolve("pixly-sync-build.properties")
+        outProps.writeText(
+            buildString {
+                appendLine("server_url=$pixlyServerUrl")
+                appendLine("mod_version=$modVersion+$mcVersion")
+                appendLine("client_key_masked=$pixlyClientKeyMasked")
+            },
+            Charsets.UTF_8
+        )
     }
 }
 

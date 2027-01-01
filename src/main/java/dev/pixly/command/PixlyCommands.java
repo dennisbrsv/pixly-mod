@@ -1,6 +1,7 @@
 package dev.pixly.command;
 
 import dev.pixly.PixlyClient;
+import dev.pixly.core.config.ConfigCategory;
 import dev.pixly.ui.config.PixlyConfigScreen;
 import dev.pixly.ui.hud.HudEditorScreen;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -25,6 +26,21 @@ public final class PixlyCommands {
                         openHudEditor();
                         return 1;
                     }))
+                    .then(ClientCommands.literal("cloud").executes(ctx -> {
+                        openCategory(ConfigCategory.CLOUD);
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("sync").executes(ctx -> {
+                        openCategory(ConfigCategory.CLOUD);
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("login").executes(ctx -> {
+                        openCategory(ConfigCategory.CLOUD);
+                        if (!PixlyClient.cloudSync().isLoggedIn() && !PixlyClient.cloudSync().isLoggingIn()) {
+                            PixlyClient.cloudSync().startClerkLoginAsync();
+                        }
+                        return 1;
+                    }))
                     .then(ClientCommands.literal("scan").executes(ctx -> {
                         PixlyClient.updater().scanAsync(
                                 PixlyClient.settings().updateChannel.get(),
@@ -43,8 +59,12 @@ public final class PixlyCommands {
     }
 
     private static void openConfig() {
+        openCategory(ConfigCategory.MODS);
+    }
+
+    private static void openCategory(ConfigCategory category) {
         Minecraft mc = Minecraft.getInstance();
-        mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(null)));
+        mc.execute(() -> mc.gui.setScreen(new PixlyConfigScreen(null, category)));
     }
 
     private static void openHudEditor() {

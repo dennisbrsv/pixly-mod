@@ -8,6 +8,8 @@ import dev.pixly.core.config.EnumSetting;
 import dev.pixly.core.config.NumberSetting;
 import dev.pixly.core.config.Setting;
 import dev.pixly.core.util.ColorUtils;
+import dev.pixly.feature.sync.CloudAuthStore;
+import dev.pixly.feature.sync.CloudSyncService;
 import dev.pixly.feature.updater.ManagedModEntry;
 import dev.pixly.feature.updater.ModrinthUpdaterService;
 import dev.pixly.ui.hud.HudEditorScreen;
@@ -89,8 +91,12 @@ public final class PixlyConfigScreen extends Screen {
 
     @Override
     public void onClose() {
-        if (config.isDirty()) {
+        boolean wasDirty = config.isDirty();
+        if (wasDirty) {
             config.save();
+            if (PixlyClient.cloudSync() != null) {
+                PixlyClient.cloudSync().triggerAutoUploadIfEnabled();
+            }
         }
         if (this.minecraft != null) {
             this.minecraft.gui.setScreen(parent);
@@ -149,6 +155,7 @@ public final class PixlyConfigScreen extends Screen {
         // Content body
         switch (activeCategory) {
             case MODS -> renderModsTab(g, mouseX, mouseY);
+            case CLOUD -> renderCloudTab(g, mouseX, mouseY);
             case FEATURES -> renderFeaturesTab(g, mouseX, mouseY);
             case GENERAL -> renderSettingsTab(g, ConfigCategory.GENERAL, mouseX, mouseY);
             case HUD -> renderHudTab(g, mouseX, mouseY);
@@ -311,6 +318,298 @@ public final class PixlyConfigScreen extends Screen {
         g.disableScissor();
 
         renderScrollbar(g, bodyX + bodyW - 4, listY + 3, listH - 6, totalH);
+    }
+
+    private void renderCloudTab(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        CloudSyncService cloud = PixlyClient.cloudSync();
+        if (cloud == null) {
+            return;
+        }
+        maxScroll = 0f;
+        scrollTarget = 0f;
+
+        int x = bodyX;
+        int y = bodyY;
+        int w = bodyW;
+
+        if (!cloud.isLoggedIn()) {
+            // Sign-in card
+            int cardH = cloud.isLoggingIn() ? 132 : 114;
+            PixlyRenderer.drawPanel(g, x, y, w, cardH, 5, ThemeManager.surface(), ThemeManager.border());
+            PixlyRenderer.textBold(g, this.font, "Pixly Cloud Sync", x + 14, y + 14, ThemeManager.textPrimary());
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "Sign in with your Pixly account (Clerk) to sync your mods/ and config/ folders across PCs.", w - 28),
+                    x + 14, y + 30, ThemeManager.textMuted(), false);
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "One snapshot per account with auto-sync & one-click restore. Manage plans on pixly.noemt.dev/dashboard.", w - 28),
+                    x + 14, y + 42, ThemeManager.textDim(), false);
+
+            int btnY = y + 64;
+            if (cloud.isLoggingIn()) {
+                String msg = cloud.statusMessage().isBlank() ? "Waiting for authorization on pixly.noemt.dev/dashboard..." : cloud.statusMessage();
+                g.text(this.font, PixlyRenderer.trimToWidth(this.font, msg, w - 28), x + 14, btnY, ThemeManager.accentLight(), false);
+
+                int actY = btnY + 18;
+                int bx = x + 14;
+                String pendingUrl = cloud.pendingAuthUrl();
+                if (!pendingUrl.isBlank()) {
+                    int copyW = 94;
+                    PixlyRenderer.drawButton(g, this.font, bx, actY, copyW, 22, "Copy Link", true, true, mouseX, mouseY);
+                    clickZones.add(new ClickZone(bx, actY, copyW, 22, () -> {
+                        if (this.minecraft != null) {
+                            this.minecraft.keyboardHandler.setClipboard(pendingUrl);
+                            ToastManager.push("Copied sign-in URL", ToastManager.Kind.INFO);
+                        }
+                    }));
+                    bx += copyW + 8;
+
+                    int openW = 96;
+                    PixlyRenderer.drawButton(g, this.font, bx, actY, openW, 22, "Open Browser", false, true, mouseX, mouseY);
+                    clickZones.add(new ClickZone(bx, actY, openW, 22, () -> CloudSyncService.openBrowserUrl(pendingUrl)));
+                    bx += openW + 8;
+                }
+                int cancelW = 64;
+                PixlyRenderer.drawButton(g, this.font, bx, actY, cancelW, 22, "Cancel", false, true, mouseX, mouseY);
+                clickZones.add(new ClickZone(bx, actY, cancelW, 22, cloud::cancelLogin));
+            } else {
+                int loginW = 132;
+                PixlyRenderer.drawButton(g, this.font, x + 14, btnY, loginW, 24, "Sign In (Clerk)", true, true, mouseX, mouseY);
+                clickZones.add(new ClickZone(x + 14, btnY, loginW, 24, cloud::startClerkLoginAsync));
+
+                int dashW = 100;
+                PixlyRenderer.drawButton(g, this.font, x + 22 + loginW, btnY, dashW, 24, "Dashboard", false, true, mouseX, mouseY);
+                clickZones.add(new ClickZone(x + 22 + loginW, btnY, dashW, 24, () -> CloudSyncService.openBrowserUrl(cloud.dashboardUrl())));
+
+                if (!cloud.statusMessage().isBlank()) {
+                    g.text(this.font, PixlyRenderer.trimToWidth(this.font, cloud.statusMessage(), w - loginW - dashW - 44),
+                            x + 30 + loginW + dashW, btnY + 8, ThemeManager.textMuted(), false);
+                }
+            }
+
+            // Security info panel
+            int infoY = y + cardH + 10;
+            int infoH = 68;
+            PixlyRenderer.drawPanel(g, x, infoY, w, infoH, 5, ThemeManager.surface(), ThemeManager.border());
+            g.text(this.font, "Security & Privacy", x + 14, infoY + 11, ThemeManager.textPrimary(), false);
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "• Uploads are cryptographically signed by Pixly Mod and bound to your Clerk account.", w - 28),
+                    x + 14, infoY + 26, ThemeManager.textDim(), false);
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "• Auth tokens, keys, cloud-auth.json, and Pixly loader jars are automatically excluded.", w - 28),
+                    x + 14, infoY + 38, ThemeManager.textDim(), false);
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "• Dashboard: " + cloud.dashboardUrl(), w - 28),
+                    x + 14, infoY + 50, ThemeManager.textDim(), false);
+            return;
+        }
+
+        // Logged-in view
+        CloudAuthStore auth = cloud.auth();
+        CloudSyncService.SnapshotMeta snap = cloud.snapshot();
+        boolean paid = auth.hasCloudSync();
+
+        // 1. Account bar
+        int accH = 40;
+        PixlyRenderer.drawPanel(g, x, y, w, accH, 5, ThemeManager.surface(), ThemeManager.border());
+        String displayName = auth.globalName();
+        PixlyRenderer.textBold(g, this.font, displayName, x + 14, y + 9, ThemeManager.textPrimary());
+        int tagX = x + 14 + this.font.width(displayName) + 10;
+        String planBadge = paid ? ("Pro · " + auth.plan()) : "Free Plan";
+        int badgeColor = paid ? ThemeManager.positive() : ThemeManager.warning();
+        PixlyRenderer.drawTag(g, this.font, planBadge, tagX, y + 8,
+                ColorUtils.withAlphaF(badgeColor, ThemeManager.isLight() ? 0.14f : 0.22f),
+                badgeColor);
+        String subId = !auth.username().isBlank() ? "@" + auth.username() : auth.email();
+        g.text(this.font, subId, x + 14, y + 23, ThemeManager.textDim(), false);
+
+        int rx = x + w - 12;
+        int logoutW = 50;
+        PixlyRenderer.drawButton(g, this.font, rx - logoutW, y + 10, logoutW, 20, "Logout", false, !cloud.isBusy(), mouseX, mouseY);
+        if (!cloud.isBusy()) {
+            clickZones.add(new ClickZone(rx - logoutW, y + 10, logoutW, 20, cloud::logoutAsync));
+        }
+        rx -= logoutW + 5;
+
+        int refreshW = 54;
+        PixlyRenderer.drawButton(g, this.font, rx - refreshW, y + 10, refreshW, 20, "Refresh", false, !cloud.isBusy(), mouseX, mouseY);
+        if (!cloud.isBusy()) {
+            clickZones.add(new ClickZone(rx - refreshW, y + 10, refreshW, 20, cloud::refreshStatusAsync));
+        }
+        rx -= refreshW + 5;
+
+        int dashBtnW = 68;
+        PixlyRenderer.drawButton(g, this.font, rx - dashBtnW, y + 10, dashBtnW, 20, "Dashboard", false, true, mouseX, mouseY);
+        clickZones.add(new ClickZone(rx - dashBtnW, y + 10, dashBtnW, 20, () -> CloudSyncService.openBrowserUrl(cloud.dashboardUrl())));
+        y += accH + 10;
+
+        // Paid plan gate card when user is on Free tier
+        if (!paid) {
+            int gateH = 92;
+            int warnBorder = ColorUtils.withAlphaF(ThemeManager.warning(), 0.65f);
+            PixlyRenderer.drawPanel(g, x, y, w, gateH, 5, ThemeManager.surface(), warnBorder);
+            PixlyRenderer.textBold(g, this.font, "Cloud Sync Requires a Paid Plan", x + 14, y + 13, ThemeManager.warning());
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "Upgrade on pixly.noemt.dev/dashboard to unlock auto-sync & 1-click transfers of your mods and configs.", w - 28),
+                    x + 14, y + 29, ThemeManager.textMuted(), false);
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "After upgrading in your browser, click Check Subscription below—access unlocks immediately.", w - 28),
+                    x + 14, y + 41, ThemeManager.textDim(), false);
+
+            int upgW = 136;
+            PixlyRenderer.drawButton(g, this.font, x + 14, y + 58, upgW, 22, "Upgrade on Dashboard", true, true, mouseX, mouseY);
+            clickZones.add(new ClickZone(x + 14, y + 58, upgW, 22, () -> CloudSyncService.openBrowserUrl(cloud.billingUrl())));
+
+            int chkW = 118;
+            PixlyRenderer.drawButton(g, this.font, x + 22 + upgW, y + 58, chkW, 22, "Check Subscription", false, !cloud.isBusy(), mouseX, mouseY);
+            if (!cloud.isBusy()) {
+                clickZones.add(new ClickZone(x + 22 + upgW, y + 58, chkW, 22, cloud::refreshStatusAsync));
+            }
+            return;
+        }
+
+        // 2. Cloud Snapshot Status Card
+        int snapH = 66;
+        PixlyRenderer.drawPanel(g, x, y, w, snapH, 5, ThemeManager.surface(), ThemeManager.border());
+        if (snap.exists()) {
+            PixlyRenderer.textBold(g, this.font, "Cloud Snapshot", x + 14, y + 11, ThemeManager.textPrimary());
+            if (snap.mojangVerified()) {
+                int vTagX = x + 14 + this.font.width("Cloud Snapshot") + 10;
+                PixlyRenderer.drawTag(g, this.font, "Verified", vTagX, y + 10,
+                        ColorUtils.withAlphaF(ThemeManager.accent(), ThemeManager.isLight() ? 0.14f : 0.22f),
+                        ThemeManager.accentLight());
+            }
+            String ageText = formatRelativeTime(snap.updatedAt());
+            PixlyRenderer.textRight(g, this.font, ageText, x + w - 14, y + 11, ThemeManager.textMuted());
+
+            String summary = snap.modCount() + " mod" + (snap.modCount() == 1 ? "" : "s")
+                    + "  •  " + snap.configCount() + " config" + (snap.configCount() == 1 ? "" : "s")
+                    + "  •  " + CloudSyncService.formatBytes(snap.sizeBytes())
+                    + (snap.mcVersion().isBlank() ? "" : "  •  MC " + snap.mcVersion());
+            g.text(this.font, PixlyRenderer.trimToWidth(this.font, summary, w - 28),
+                    x + 14, y + 29, ThemeManager.textPrimary(), false);
+
+            String shortSha = snap.sha256().length() >= 12 ? snap.sha256().substring(0, 12) : snap.sha256();
+            String sub = "Device: " + (snap.deviceName().isBlank() ? "Unknown" : snap.deviceName())
+                    + (shortSha.isBlank() ? "" : "  •  SHA-256 " + shortSha);
+            g.text(this.font, PixlyRenderer.trimToWidth(this.font, sub, w - 28),
+                    x + 14, y + 45, ThemeManager.textDim(), false);
+        } else {
+            PixlyRenderer.textBold(g, this.font, "No Cloud Snapshot Yet", x + 14, y + 15, ThemeManager.textPrimary());
+            g.text(this.font,
+                    PixlyRenderer.trimToWidth(this.font,
+                            "Press Upload Snapshot below (or enable Auto-Sync) to save your mods and configs.", w - 28),
+                    x + 14, y + 34, ThemeManager.textDim(), false);
+        }
+        y += snapH + 10;
+
+        // 3. Sync Scope + Auto-Sync Checkboxes
+        int scopeH = 30;
+        PixlyRenderer.drawPanel(g, x, y, w, scopeH, 5, ThemeManager.surface(), ThemeManager.border());
+        g.text(this.font, "Sync:", x + 14, y + 11, ThemeManager.textMuted(), false);
+        int cx = x + 52;
+        cx = renderInlineCheckbox(g, cx, y + 9, "mods/", auth.includeMods(), !cloud.isBusy(), mouseX, mouseY,
+                () -> auth.setIncludeMods(!auth.includeMods()));
+        cx = renderInlineCheckbox(g, cx + 14, y + 9, "config/", auth.includeConfigs(), !cloud.isBusy(), mouseX, mouseY,
+                () -> auth.setIncludeConfigs(!auth.includeConfigs()));
+        cx = renderInlineCheckbox(g, cx + 14, y + 9, "options.txt", auth.includeOptions(), !cloud.isBusy(), mouseX, mouseY,
+                () -> auth.setIncludeOptions(!auth.includeOptions()));
+        renderInlineCheckbox(g, cx + 16, y + 9, "Auto-Sync", auth.autoSyncEnabled(), !cloud.isBusy(), mouseX, mouseY,
+                () -> {
+                    boolean next = !auth.autoSyncEnabled();
+                    auth.setAutoSyncEnabled(next);
+                    ToastManager.push(next ? "Auto-Sync enabled" : "Auto-Sync disabled", ToastManager.Kind.INFO);
+                });
+        y += scopeH + 10;
+
+        // 4. Primary Action Buttons
+        boolean canAct = !cloud.isBusy() && (auth.includeMods() || auth.includeConfigs() || auth.includeOptions());
+        int upW = 132;
+        PixlyRenderer.drawButton(g, this.font, x, y, upW, 24,
+                snap.exists() ? "Overwrite Snapshot" : "Upload Snapshot",
+                true, canAct, mouseX, mouseY);
+        if (canAct) {
+            clickZones.add(new ClickZone(x, y, upW, 24, cloud::uploadSnapshotAsync));
+        }
+
+        int restX = x + upW + 8;
+        int restW = 132;
+        boolean canRestore = canAct && snap.exists();
+        PixlyRenderer.drawButton(g, this.font, restX, y, restW, 24, "Restore Snapshot",
+                snap.exists(), canRestore, mouseX, mouseY);
+        if (canRestore) {
+            clickZones.add(new ClickZone(restX, y, restW, 24, cloud::restoreSnapshotAsync));
+        }
+
+        if (snap.exists()) {
+            int delW = 64;
+            PixlyRenderer.drawButton(g, this.font, x + w - delW, y, delW, 24, "Delete",
+                    false, !cloud.isBusy(), mouseX, mouseY);
+            if (!cloud.isBusy()) {
+                clickZones.add(new ClickZone(x + w - delW, y, delW, 24, cloud::deleteSnapshotAsync));
+            }
+        }
+        y += 34;
+
+        // 5. Progress bar OR Staged Restore Banner OR Status text
+        if (cloud.isBusy()) {
+            PixlyRenderer.drawPanel(g, x, y, w, 34, 4, ThemeManager.surface(), ThemeManager.border());
+            g.text(this.font, PixlyRenderer.trimToWidth(this.font, cloud.statusMessage(), w - 24),
+                    x + 12, y + 7, ThemeManager.textPrimary(), false);
+            int barX = x + 12;
+            int barY = y + 21;
+            int barW = w - 24;
+            PixlyRenderer.fillRoundedRect(g, barX, barY, barW, 5, 2, ThemeManager.surfaceElevated());
+            int fillW = Math.max(4, Math.round(barW * Math.max(0f, Math.min(1f, cloud.progress()))));
+            PixlyRenderer.fillRoundedRect(g, barX, barY, fillW, 5, 2, ThemeManager.accent());
+        } else if (cloud.hasStagedRestore()) {
+            int bannerH = 42;
+            int posBorder = ColorUtils.withAlphaF(ThemeManager.positive(), 0.7f);
+            PixlyRenderer.drawPanel(g, x, y, w, bannerH, 5, ThemeManager.surface(), posBorder);
+            g.fill(x + 1, y + 5, x + 4, y + bannerH - 5, ThemeManager.positive());
+            PixlyRenderer.textBold(g, this.font, "Ready to Apply", x + 14, y + 8, ThemeManager.positive());
+            int quitW = 96;
+            g.text(this.font, PixlyRenderer.trimToWidth(this.font, cloud.stagedSummary(), w - quitW - 34),
+                    x + 14, y + 23, ThemeManager.textPrimary(), false);
+            PixlyRenderer.drawButton(g, this.font, x + w - quitW - 10, y + 10, quitW, 22, "Quit & Apply",
+                    true, true, mouseX, mouseY);
+            clickZones.add(new ClickZone(x + w - quitW - 10, y + 10, quitW, 22, cloud::quitMinecraftToApply));
+        } else if (!cloud.statusMessage().isBlank()) {
+            g.text(this.font, PixlyRenderer.trimToWidth(this.font, cloud.statusMessage(), w),
+                    x + 2, y + 4, ThemeManager.textMuted(), false);
+        }
+    }
+
+    private int renderInlineCheckbox(
+            GuiGraphicsExtractor g, int x, int y, String label, boolean checked,
+            boolean enabled, int mouseX, int mouseY, Runnable onToggle
+    ) {
+        int lw = this.font.width(label);
+        int totalW = 12 + 6 + lw;
+        boolean hover = enabled && PixlyRenderer.isHovered(mouseX, mouseY, x - 2, y - 4, totalW + 4, 20);
+        PixlyRenderer.drawCheckbox(g, x, y, 12, checked, hover);
+        g.text(this.font, label, x + 17, y + 2, enabled ? ThemeManager.textPrimary() : ThemeManager.textDim(), false);
+        if (enabled) {
+            clickZones.add(new ClickZone(x - 2, y - 4, totalW + 4, 20, onToggle));
+        }
+        return x + totalW;
+    }
+
+    private static String formatRelativeTime(long epochSeconds) {
+        if (epochSeconds <= 0) {
+            return "";
+        }
+        long diff = Math.max(0L, java.time.Instant.now().getEpochSecond() - epochSeconds);
+        if (diff < 60) return "Updated just now";
+        if (diff < 3600) return "Updated " + (diff / 60) + "m ago";
+        if (diff < 86400) return "Updated " + (diff / 3600) + "h ago";
+        return "Updated " + (diff / 86400) + "d ago";
     }
 
     private void renderModRow(

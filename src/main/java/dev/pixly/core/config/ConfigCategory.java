@@ -5,6 +5,7 @@ package dev.pixly.core.config;
  */
 public enum ConfigCategory {
     MODS("Mods"),
+    CLOUD("Cloud"),
     FEATURES("Features"),
     GENERAL("General"),
     HUD("HUD");

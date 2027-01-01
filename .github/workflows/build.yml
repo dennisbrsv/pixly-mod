@@ -28,6 +28,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build all Minecraft versions and loader
+        env:
+          PIXLY_MOD_CLIENT_KEY: ${{ secrets.PIXLY_MOD_CLIENT_KEY }}
+          PIXLY_PUBLIC_URL: ${{ vars.PIXLY_PUBLIC_URL || 'https://pixly.noemt.dev' }}
         run: ./gradlew chiseledBuild :loader:build --no-daemon
 
       - name: Collect release jars

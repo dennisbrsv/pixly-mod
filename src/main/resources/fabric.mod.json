@@ -25,11 +25,11 @@
     "fabricloader": ">=${loader_version}",
     "minecraft": "${minecraft_dependency}",
     "java": ">=${java_version}",
-    "fabric-api": "*",
-    "hypixel-mod-api": ">=1.0.2",
-    "placeholder-api": "*"
+    "fabric-api": "*"
   },
   "suggests": {
-    "modmenu": "*"
+    "modmenu": "*",
+    "hypixel-mod-api": ">=1.0.2",
+    "placeholder-api": "*"
   }
 }
