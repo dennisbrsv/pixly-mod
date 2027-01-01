@@ -1,6 +1,8 @@
 package dev.pixly.feature.sync;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.pixly.ui.render.ToastManager;
@@ -24,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.UUID;
@@ -416,21 +419,18 @@ public final class CloudSyncService {
             return CompletableFuture.completedFuture(false);
         }
         progress = 0.02f;
-        statusMessage = "Packing mods and configs...";
+        statusMessage = "Requesting secure sync challenge...";
 
         return CompletableFuture.supplyAsync(() -> {
-            Path tempZip = pixlyConfigDir.resolve("cloud-upload-temp.zip");
+            Path tempConfigsZip = pixlyConfigDir.resolve("cloud-configs-temp.zip");
             try {
                 boolean incMods = authStore.includeMods();
                 boolean incConfigs = authStore.includeConfigs();
                 boolean incOptions = authStore.includeOptions();
-
-                CloudSnapshotPacker.PackResult packed = CloudSnapshotPacker.packSnapshot(
-                        gameDir, tempZip, mcVersion, CloudSyncSigner.resolveModVersion(),
-                        incMods, incConfigs, incOptions
-                );
-                progress = 0.12f;
-                statusMessage = "Requesting secure upload challenge...";
+                if (!incMods && !incConfigs && !incOptions) {
+                    statusMessage = "Select at least one item (Mods or Configs) to sync.";
+                    return false;
+                }
 
                 String token = authStore.token();
                 URI challengeUri = URI.create(serverUrl() + "/api/mod/sync/challenge");
@@ -453,125 +453,208 @@ public final class CloudSyncService {
                 String challengeId = getStr(chJson, "challengeId");
                 String nonce = getStr(chJson, "nonce");
                 String mojangServerId = getStr(chJson, "mojangServerId");
-                long maxBytes = chJson.has("maxBytes") ? chJson.get("maxBytes").getAsLong() : (500L * 1024 * 1024);
 
-                if (packed.totalBytes() > maxBytes) {
-                    statusMessage = "Snapshot (" + formatBytes(packed.totalBytes()) + ") exceeds limit (" + formatBytes(maxBytes) + ").";
-                    ToastManager.push(statusMessage, ToastManager.Kind.ERROR);
-                    return false;
+                progress = 0.06f;
+                statusMessage = "Hashing mods & packing configs...";
+
+                List<CloudSnapshotPacker.LocalModEntry> localMods = incMods
+                        ? CloudSnapshotPacker.scanLocalMods(gameDir, nonce)
+                        : List.of();
+                java.util.Map<String, CloudSnapshotPacker.LocalModEntry> modsBySha = new java.util.LinkedHashMap<>();
+                for (CloudSnapshotPacker.LocalModEntry m : localMods) {
+                    modsBySha.putIfAbsent(m.sha256().toLowerCase(Locale.ROOT), m);
                 }
+
+                CloudSnapshotPacker.PackResult packedCfg = CloudSnapshotPacker.packConfigsOnly(
+                        gameDir, tempConfigsZip, mcVersion, CloudSyncSigner.resolveModVersion(),
+                        incConfigs, incOptions
+                );
 
                 MojangAttestation mojang = attemptMojangAttestation(mojangServerId);
 
-                progress = 0.16f;
-                statusMessage = "Initializing upload (" + formatBytes(packed.totalBytes()) + ")...";
+                progress = 0.14f;
+                statusMessage = "Checking global hash store (" + localMods.size() + " mods)...";
 
-                JsonObject initBody = new JsonObject();
-                initBody.addProperty("totalSize", packed.totalBytes());
-                initBody.addProperty("deviceName", resolveDeviceName());
-                initBody.addProperty("includesMods", incMods);
-                initBody.addProperty("includesConfigs", incConfigs);
-                initBody.addProperty("includesOptions", incOptions);
-                byte[] initBytes = GSON.toJson(initBody).getBytes(StandardCharsets.UTF_8);
+                JsonObject planBody = new JsonObject();
+                planBody.addProperty("challengeId", challengeId);
+                planBody.addProperty("nonce", nonce);
+                planBody.addProperty("deviceName", resolveDeviceName());
+                planBody.addProperty("includesMods", incMods);
+                planBody.addProperty("includesConfigs", incConfigs);
+                planBody.addProperty("includesOptions", incOptions);
+                if (!mojang.username.isBlank()) {
+                    planBody.addProperty("mojangUsername", mojang.username);
+                }
+                JsonArray modsArr = new JsonArray();
+                for (CloudSnapshotPacker.LocalModEntry m : localMods) {
+                    JsonObject mo = new JsonObject();
+                    mo.addProperty("fileName", m.fileName());
+                    mo.addProperty("sha256", m.sha256());
+                    mo.addProperty("size", m.size());
+                    mo.addProperty("pop", m.pop());
+                    modsArr.add(mo);
+                }
+                planBody.add("mods", modsArr);
+                planBody.addProperty("configsSha256", packedCfg.sha256());
+                planBody.addProperty("configsSize", packedCfg.totalBytes());
 
-                URI initUri = URI.create(serverUrl() + "/api/mod/sync/upload/init");
-                HttpRequest.Builder initReq = HttpRequest.newBuilder(initUri)
+                byte[] planBytes = GSON.toJson(planBody).getBytes(StandardCharsets.UTF_8);
+                URI planUri = URI.create(serverUrl() + "/api/mod/sync/v2/plan");
+                HttpRequest.Builder planReq = HttpRequest.newBuilder(planUri)
                         .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
-                        .timeout(Duration.ofSeconds(20))
-                        .POST(HttpRequest.BodyPublishers.ofByteArray(initBytes));
+                        .timeout(Duration.ofSeconds(30))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(planBytes));
                 CloudSyncSigner.applySignedHeaders(
-                        initReq, "POST", initUri, packed.sha256(), mcVersion, challengeId, nonce
+                        planReq, "POST", planUri, CloudSyncSigner.sha256(planBytes), mcVersion, challengeId, nonce
                 );
-                if (!mojang.username.isBlank()) {
-                    initReq.header("X-Pixly-Mojang-Username", mojang.username);
-                    initReq.header("X-Pixly-Mojang-Joined", mojang.joined ? "1" : "0");
-                }
 
-                HttpResponse<String> initResp = http.send(initReq.build(), HttpResponse.BodyHandlers.ofString());
-                if (handleAuthOrBillingError(initResp.statusCode(), initResp.body())) {
+                HttpResponse<String> planResp = http.send(planReq.build(), HttpResponse.BodyHandlers.ofString());
+                if (handleAuthOrBillingError(planResp.statusCode(), planResp.body())) {
                     return false;
                 }
-                if (initResp.statusCode() < 200 || initResp.statusCode() >= 300) {
-                    statusMessage = "Upload rejected: " + extractError(initResp.body(), "HTTP " + initResp.statusCode());
+                if (planResp.statusCode() < 200 || planResp.statusCode() >= 300) {
+                    statusMessage = "Sync plan rejected: " + extractError(planResp.body(), "HTTP " + planResp.statusCode());
                     ToastManager.push(statusMessage, ToastManager.Kind.ERROR);
                     return false;
                 }
 
-                JsonObject initJson = JsonParser.parseString(initResp.body()).getAsJsonObject();
-                String uploadId = getStr(initJson, "uploadId");
-                int chunkSize = initJson.get("chunkSize").getAsInt();
-                int totalChunks = initJson.get("totalChunks").getAsInt();
+                JsonObject planJson = JsonParser.parseString(planResp.body()).getAsJsonObject();
+                String uploadId = getStr(planJson, "uploadId");
+                int chunkSize = planJson.has("chunkSize") ? planJson.get("chunkSize").getAsInt() : (768 * 1024);
+                boolean needConfigs = planJson.has("needConfigsUpload") && planJson.get("needConfigsUpload").getAsBoolean();
+                int dedupedCount = planJson.has("deduplicatedModCount") ? planJson.get("deduplicatedModCount").getAsInt() : 0;
 
-                try (RandomAccessFile raf = new RandomAccessFile(tempZip.toFile(), "r")) {
-                    for (int idx = 0; idx < totalChunks; idx++) {
-                        long offset = (long) idx * chunkSize;
-                        int len = (int) Math.min(chunkSize, packed.totalBytes() - offset);
-                        byte[] chunk = new byte[len];
-                        raf.seek(offset);
-                        raf.readFully(chunk);
-
-                        String chunkSha = CloudSyncSigner.sha256(chunk);
-                        URI chunkUri = URI.create(serverUrl() + "/api/mod/sync/upload/" + uploadId + "/chunk/" + idx);
-                        HttpRequest.Builder chunkReq = HttpRequest.newBuilder(chunkUri)
-                                .header("Authorization", "Bearer " + token)
-                                .header("Content-Type", "application/octet-stream")
-                                .timeout(Duration.ofSeconds(30))
-                                .PUT(HttpRequest.BodyPublishers.ofByteArray(chunk));
-                        CloudSyncSigner.applySignedHeaders(
-                                chunkReq, "PUT", chunkUri, chunkSha, mcVersion, uploadId, String.valueOf(idx)
-                        );
-
-                        HttpResponse<String> chunkResp = http.send(chunkReq.build(), HttpResponse.BodyHandlers.ofString());
-                        if (chunkResp.statusCode() < 200 || chunkResp.statusCode() >= 300) {
-                            statusMessage = "Chunk " + (idx + 1) + "/" + totalChunks + " failed: "
-                                    + extractError(chunkResp.body(), "HTTP " + chunkResp.statusCode());
-                            ToastManager.push("Cloud upload failed", ToastManager.Kind.ERROR);
-                            return false;
-                        }
-
-                        float frac = (idx + 1f) / Math.max(1, totalChunks);
-                        progress = 0.16f + frac * 0.76f;
-                        statusMessage = String.format(
-                                Locale.ROOT,
-                                "Uploading %d%% (%s / %s)...",
-                                Math.round(frac * 100f),
-                                formatBytes(Math.min(packed.totalBytes(), (long) (idx + 1) * chunkSize)),
-                                formatBytes(packed.totalBytes())
-                        );
+                List<String> missingHashes = new java.util.ArrayList<>();
+                if (planJson.has("missingModBlobs") && planJson.get("missingModBlobs").isJsonArray()) {
+                    for (JsonElement el : planJson.getAsJsonArray("missingModBlobs")) {
+                        missingHashes.add(el.getAsString().toLowerCase(Locale.ROOT));
                     }
                 }
 
-                progress = 0.95f;
-                statusMessage = "Verifying snapshot on server...";
+                long totalBytesToUpload = (needConfigs ? packedCfg.totalBytes() : 0L);
+                for (String sha : missingHashes) {
+                    CloudSnapshotPacker.LocalModEntry m = modsBySha.get(sha);
+                    if (m != null) totalBytesToUpload += m.size();
+                }
+                long uploadedSoFar = 0L;
 
-                URI completeUri = URI.create(serverUrl() + "/api/mod/sync/upload/" + uploadId + "/complete");
-                HttpRequest.Builder compReq = HttpRequest.newBuilder(completeUri)
+                // Upload only missing mod JARs to the global store
+                for (int mi = 0; mi < missingHashes.size(); mi++) {
+                    String sha = missingHashes.get(mi);
+                    CloudSnapshotPacker.LocalModEntry mod = modsBySha.get(sha);
+                    if (mod == null) {
+                        throw new IOException("Missing local mod for hash " + sha);
+                    }
+                    int totalChunks = (int) Math.max(1L, (mod.size() + chunkSize - 1L) / chunkSize);
+                    try (RandomAccessFile raf = new RandomAccessFile(mod.path().toFile(), "r")) {
+                        for (int idx = 0; idx < totalChunks; idx++) {
+                            long offset = (long) idx * chunkSize;
+                            int len = (int) Math.min(chunkSize, mod.size() - offset);
+                            byte[] chunk = new byte[len];
+                            raf.seek(offset);
+                            raf.readFully(chunk);
+
+                            String chunkSha = CloudSyncSigner.sha256(chunk);
+                            URI chunkUri = URI.create(serverUrl() + "/api/mod/sync/v2/blob/" + uploadId
+                                    + "/" + sha + "/chunk/" + idx + "?total=" + totalChunks);
+                            HttpRequest.Builder chunkReq = HttpRequest.newBuilder(chunkUri)
+                                    .header("Authorization", "Bearer " + token)
+                                    .header("Content-Type", "application/octet-stream")
+                                    .timeout(Duration.ofSeconds(30))
+                                    .PUT(HttpRequest.BodyPublishers.ofByteArray(chunk));
+                            CloudSyncSigner.applySignedHeaders(
+                                    chunkReq, "PUT", chunkUri, chunkSha, mcVersion, uploadId + ":" + sha, String.valueOf(idx)
+                            );
+                            HttpResponse<String> chunkResp = http.send(chunkReq.build(), HttpResponse.BodyHandlers.ofString());
+                            if (chunkResp.statusCode() < 200 || chunkResp.statusCode() >= 300) {
+                                statusMessage = "Failed uploading " + mod.fileName() + ": "
+                                        + extractError(chunkResp.body(), "HTTP " + chunkResp.statusCode());
+                                ToastManager.push("Cloud upload failed", ToastManager.Kind.ERROR);
+                                return false;
+                            }
+                            uploadedSoFar += len;
+                            float frac = totalBytesToUpload > 0 ? Math.min(1f, (float) uploadedSoFar / totalBytesToUpload) : 1f;
+                            progress = 0.16f + frac * 0.74f;
+                            statusMessage = String.format(
+                                    Locale.ROOT,
+                                    "Uploading new mod %d/%d (%d deduped) %s / %s...",
+                                    mi + 1, missingHashes.size(), dedupedCount,
+                                    formatBytes(uploadedSoFar), formatBytes(totalBytesToUpload)
+                            );
+                        }
+                    }
+                }
+
+                // Upload per-user configs archive only if changed
+                if (needConfigs && packedCfg.totalBytes() > 0) {
+                    int totalChunks = (int) Math.max(1L, (packedCfg.totalBytes() + chunkSize - 1L) / chunkSize);
+                    try (RandomAccessFile raf = new RandomAccessFile(tempConfigsZip.toFile(), "r")) {
+                        for (int idx = 0; idx < totalChunks; idx++) {
+                            long offset = (long) idx * chunkSize;
+                            int len = (int) Math.min(chunkSize, packedCfg.totalBytes() - offset);
+                            byte[] chunk = new byte[len];
+                            raf.seek(offset);
+                            raf.readFully(chunk);
+
+                            String chunkSha = CloudSyncSigner.sha256(chunk);
+                            URI chunkUri = URI.create(serverUrl() + "/api/mod/sync/v2/configs/" + uploadId
+                                    + "/chunk/" + idx + "?total=" + totalChunks);
+                            HttpRequest.Builder chunkReq = HttpRequest.newBuilder(chunkUri)
+                                    .header("Authorization", "Bearer " + token)
+                                    .header("Content-Type", "application/octet-stream")
+                                    .timeout(Duration.ofSeconds(30))
+                                    .PUT(HttpRequest.BodyPublishers.ofByteArray(chunk));
+                            CloudSyncSigner.applySignedHeaders(
+                                    chunkReq, "PUT", chunkUri, chunkSha, mcVersion, uploadId + ":configs", String.valueOf(idx)
+                            );
+                            HttpResponse<String> chunkResp = http.send(chunkReq.build(), HttpResponse.BodyHandlers.ofString());
+                            if (chunkResp.statusCode() < 200 || chunkResp.statusCode() >= 300) {
+                                statusMessage = "Configs upload failed: "
+                                        + extractError(chunkResp.body(), "HTTP " + chunkResp.statusCode());
+                                ToastManager.push("Cloud upload failed", ToastManager.Kind.ERROR);
+                                return false;
+                            }
+                            uploadedSoFar += len;
+                            float frac = totalBytesToUpload > 0 ? Math.min(1f, (float) uploadedSoFar / totalBytesToUpload) : 1f;
+                            progress = 0.16f + frac * 0.74f;
+                            statusMessage = "Uploading configs (" + formatBytes(packedCfg.totalBytes()) + ")...";
+                        }
+                    }
+                }
+
+                progress = 0.94f;
+                statusMessage = "Committing snapshot...";
+
+                URI commitUri = URI.create(serverUrl() + "/api/mod/sync/v2/commit/" + uploadId);
+                HttpRequest.Builder commitReq = HttpRequest.newBuilder(commitUri)
                         .header("Authorization", "Bearer " + token)
                         .timeout(Duration.ofSeconds(60))
                         .POST(HttpRequest.BodyPublishers.noBody());
                 CloudSyncSigner.applySignedHeaders(
-                        compReq, "POST", completeUri, packed.sha256(), mcVersion, uploadId, "complete"
+                        commitReq, "POST", commitUri, EMPTY_SHA256, mcVersion, uploadId, "commit"
                 );
-                HttpResponse<String> compResp = http.send(compReq.build(), HttpResponse.BodyHandlers.ofString());
-                if (handleAuthOrBillingError(compResp.statusCode(), compResp.body())) {
+                HttpResponse<String> commitResp = http.send(commitReq.build(), HttpResponse.BodyHandlers.ofString());
+                if (handleAuthOrBillingError(commitResp.statusCode(), commitResp.body())) {
                     return false;
                 }
-                if (compResp.statusCode() < 200 || compResp.statusCode() >= 300) {
-                    statusMessage = "Verification failed: " + extractError(compResp.body(), "HTTP " + compResp.statusCode());
+                if (commitResp.statusCode() < 200 || commitResp.statusCode() >= 300) {
+                    statusMessage = "Commit failed: " + extractError(commitResp.body(), "HTTP " + commitResp.statusCode());
                     ToastManager.push(statusMessage, ToastManager.Kind.ERROR);
                     return false;
                 }
 
-                JsonObject compJson = JsonParser.parseString(compResp.body()).getAsJsonObject();
+                JsonObject compJson = JsonParser.parseString(commitResp.body()).getAsJsonObject();
                 if (compJson.has("snapshot") && compJson.get("snapshot").isJsonObject()) {
                     snapshot = SnapshotMeta.fromJson(compJson.getAsJsonObject("snapshot"));
+                    authStore.setLastSyncedSha256(snapshot.sha256());
                 }
-                authStore.setLastSyncedSha256(packed.sha256());
+                int uploadedMods = compJson.has("uploadedMods") ? compJson.get("uploadedMods").getAsInt() : missingHashes.size();
+                int dedupedMods = compJson.has("deduplicatedMods") ? compJson.get("deduplicatedMods").getAsInt() : dedupedCount;
                 progress = 1.0f;
-                statusMessage = "Uploaded " + packed.modCount() + " mod(s) & " + packed.configCount()
-                        + " config(s) (" + formatBytes(packed.totalBytes()) + ")";
-                ToastManager.push("Cloud snapshot uploaded!", ToastManager.Kind.SUCCESS);
+                statusMessage = "Synced " + localMods.size() + " mod(s) (" + dedupedMods + " deduped, "
+                        + uploadedMods + " new) & " + packedCfg.configCount() + " config(s)";
+                ToastManager.push("Cloud snapshot synced!", ToastManager.Kind.SUCCESS);
                 return true;
             } catch (Exception e) {
                 LOGGER.warn("Cloud upload failed", e);
@@ -580,7 +663,7 @@ public final class CloudSyncService {
                 return false;
             } finally {
                 try {
-                    Files.deleteIfExists(tempZip);
+                    Files.deleteIfExists(tempConfigsZip);
                 } catch (IOException ignored) {
                 }
                 busy.set(false);
@@ -589,7 +672,7 @@ public final class CloudSyncService {
     }
 
     // -------------------------------------------------------------------------
-    // Download & Stage Snapshot Restore
+    // Download & Stage Snapshot Restore (Incremental CAS v2 + Legacy Fallback)
     // -------------------------------------------------------------------------
 
     public CompletableFuture<Boolean> restoreSnapshotAsync() {
@@ -605,78 +688,153 @@ public final class CloudSyncService {
         if (!busy.compareAndSet(false, true)) {
             return CompletableFuture.completedFuture(false);
         }
-        progress = 0.05f;
-        statusMessage = "Downloading cloud snapshot...";
+        progress = 0.04f;
+        statusMessage = "Fetching cloud snapshot manifest...";
 
         return CompletableFuture.supplyAsync(() -> {
             Path tempZip = pixlyConfigDir.resolve("cloud-download-temp.zip");
             try {
                 String token = authStore.token();
-                URI uri = URI.create(serverUrl() + "/api/mod/sync/download");
-                HttpRequest.Builder req = HttpRequest.newBuilder(uri)
+                URI manifestUri = URI.create(serverUrl() + "/api/mod/sync/v2/manifest");
+                HttpRequest.Builder mReq = HttpRequest.newBuilder(manifestUri)
                         .header("Authorization", "Bearer " + token)
-                        .timeout(Duration.ofSeconds(120))
+                        .timeout(Duration.ofSeconds(20))
                         .GET();
-                CloudSyncSigner.applySignedHeaders(req, "GET", uri, EMPTY_SHA256, mcVersion, "", "");
-
-                HttpResponse<InputStream> resp = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
-                if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                    String errBody = "";
-                    try (InputStream is = resp.body()) {
-                        errBody = new String(is.readNBytes(2048), StandardCharsets.UTF_8);
-                    }
-                    if (handleAuthOrBillingError(resp.statusCode(), errBody)) {
-                        return false;
-                    }
-                    statusMessage = "Download failed: " + extractError(errBody, "HTTP " + resp.statusCode());
+                CloudSyncSigner.applySignedHeaders(mReq, "GET", manifestUri, EMPTY_SHA256, mcVersion, "", "");
+                HttpResponse<String> mResp = http.send(mReq.build(), HttpResponse.BodyHandlers.ofString());
+                if (handleAuthOrBillingError(mResp.statusCode(), mResp.body())) {
+                    return false;
+                }
+                if (mResp.statusCode() < 200 || mResp.statusCode() >= 300) {
+                    statusMessage = "Manifest failed: " + extractError(mResp.body(), "HTTP " + mResp.statusCode());
                     ToastManager.push(statusMessage, ToastManager.Kind.ERROR);
                     return false;
                 }
 
-                String expectedSha = resp.headers().firstValue("X-Pixly-Snapshot-SHA256").orElse("");
-                long expectedLen = resp.headers().firstValueAsLong("Content-Length").orElse(snapshot.sizeBytes());
+                JsonObject manifest = JsonParser.parseString(mResp.body()).getAsJsonObject();
+                String format = getStr(manifest, "format");
+                if (!"cas_v2".equals(format)) {
+                    return restoreLegacyZip(token, tempZip);
+                }
 
-                Files.createDirectories(tempZip.getParent());
-                long downloaded = 0;
-                try (InputStream is = resp.body();
-                     OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempZip))) {
-                    byte[] buf = new byte[65536];
-                    int read;
-                    while ((read = is.read(buf)) != -1) {
-                        os.write(buf, 0, read);
-                        downloaded += read;
-                        if (expectedLen > 0) {
-                            float frac = Math.min(1f, (float) downloaded / expectedLen);
-                            progress = 0.05f + frac * 0.70f;
-                            statusMessage = String.format(
-                                    Locale.ROOT,
-                                    "Downloading %d%% (%s / %s)...",
-                                    Math.round(frac * 100f),
-                                    formatBytes(downloaded),
-                                    formatBytes(expectedLen)
-                            );
+                String snapshotSha = getStr(manifest, "sha256");
+                boolean manifestMods = !manifest.has("includesMods") || manifest.get("includesMods").getAsBoolean();
+                boolean manifestConfigs = !manifest.has("includesConfigs") || manifest.get("includesConfigs").getAsBoolean();
+                boolean manifestOptions = manifest.has("includesOptions") && manifest.get("includesOptions").getAsBoolean();
+
+                boolean restoreMods = authStore.includeMods() && manifestMods;
+                boolean restoreConfigs = authStore.includeConfigs() && manifestConfigs;
+                boolean restoreOptions = authStore.includeOptions() && manifestOptions;
+
+                CloudSnapshotPacker.deleteRecursive(stagingDir);
+                Files.createDirectories(stagingDir);
+
+                int modCount = 0;
+                int reusedLocalMods = 0;
+                int downloadedMods = 0;
+
+                if (restoreMods && manifest.has("mods") && manifest.get("mods").isJsonArray()) {
+                    JsonArray modsArr = manifest.getAsJsonArray("mods");
+                    java.util.Map<String, Path> localBySha = CloudSnapshotPacker.indexLocalModsBySha256(gameDir);
+                    Path stagedModsDir = stagingDir.resolve("mods");
+                    Files.createDirectories(stagedModsDir);
+
+                    int totalMods = modsArr.size();
+                    for (int i = 0; i < totalMods; i++) {
+                        JsonObject mo = modsArr.get(i).getAsJsonObject();
+                        String fileName = getStr(mo, "fileName");
+                        String expectedSha = getStr(mo, "sha256").toLowerCase(Locale.ROOT);
+                        if (fileName.isBlank() || fileName.contains("/") || fileName.contains("\\")
+                                || fileName.contains("..") || !fileName.toLowerCase(Locale.ROOT).endsWith(".jar")
+                                || CloudSnapshotPacker.isPixlyManagedJar(fileName)) {
+                            throw new IOException("Disallowed mod filename in manifest: " + fileName);
                         }
+
+                        Path dest = stagedModsDir.resolve(fileName).normalize();
+                        if (!dest.startsWith(stagedModsDir)) {
+                            throw new IOException("Path traversal in mod filename: " + fileName);
+                        }
+
+                        Path existingLocal = localBySha.get(expectedSha);
+                        if (existingLocal != null && Files.isRegularFile(existingLocal)) {
+                            Files.copy(existingLocal, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            reusedLocalMods++;
+                        } else {
+                            statusMessage = "Downloading mod " + (i + 1) + "/" + totalMods + ": " + fileName;
+                            URI blobUri = URI.create(serverUrl() + "/api/mod/sync/v2/blob/" + expectedSha);
+                            HttpRequest.Builder bReq = HttpRequest.newBuilder(blobUri)
+                                    .header("Authorization", "Bearer " + token)
+                                    .timeout(Duration.ofSeconds(60))
+                                    .GET();
+                            CloudSyncSigner.applySignedHeaders(bReq, "GET", blobUri, EMPTY_SHA256, mcVersion, "", "");
+                            HttpResponse<InputStream> bResp = http.send(bReq.build(), HttpResponse.BodyHandlers.ofInputStream());
+                            if (bResp.statusCode() < 200 || bResp.statusCode() >= 300) {
+                                String errBody;
+                                try (InputStream is = bResp.body()) {
+                                    errBody = new String(is.readNBytes(2048), StandardCharsets.UTF_8);
+                                }
+                                throw new IOException("Failed downloading " + fileName + ": "
+                                        + extractError(errBody, "HTTP " + bResp.statusCode()));
+                            }
+                            try (InputStream is = bResp.body();
+                                 OutputStream os = new BufferedOutputStream(Files.newOutputStream(dest))) {
+                                is.transferTo(os);
+                            }
+                            String actualSha = CloudSyncSigner.sha256(dest);
+                            if (!actualSha.equalsIgnoreCase(expectedSha)) {
+                                CloudSnapshotPacker.deleteRecursive(stagingDir);
+                                throw new IOException("SHA-256 verification failed for " + fileName);
+                            }
+                            downloadedMods++;
+                        }
+                        modCount++;
+                        progress = 0.08f + ((i + 1f) / Math.max(1, totalMods)) * 0.68f;
                     }
                 }
 
-                progress = 0.80f;
-                statusMessage = "Verifying checksums & staging files...";
+                int configCount = 0;
+                boolean stagedOptions = false;
+                String cfgSha = getStr(manifest, "configsArchiveSha256");
+                if ((restoreConfigs || restoreOptions) && !cfgSha.isBlank()) {
+                    progress = 0.78f;
+                    statusMessage = "Downloading & verifying configs...";
+                    URI cfgUri = URI.create(serverUrl() + "/api/mod/sync/v2/configs");
+                    HttpRequest.Builder cReq = HttpRequest.newBuilder(cfgUri)
+                            .header("Authorization", "Bearer " + token)
+                            .timeout(Duration.ofSeconds(60))
+                            .GET();
+                    CloudSyncSigner.applySignedHeaders(cReq, "GET", cfgUri, EMPTY_SHA256, mcVersion, "", "");
+                    HttpResponse<InputStream> cResp = http.send(cReq.build(), HttpResponse.BodyHandlers.ofInputStream());
+                    if (cResp.statusCode() < 200 || cResp.statusCode() >= 300) {
+                        String errBody;
+                        try (InputStream is = cResp.body()) {
+                            errBody = new String(is.readNBytes(2048), StandardCharsets.UTF_8);
+                        }
+                        throw new IOException("Configs download failed: "
+                                + extractError(errBody, "HTTP " + cResp.statusCode()));
+                    }
+                    Files.createDirectories(tempZip.getParent());
+                    try (InputStream is = cResp.body();
+                         OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempZip))) {
+                        is.transferTo(os);
+                    }
+                    CloudSnapshotPacker.StageResult cfgStaged = CloudSnapshotPacker.unpackConfigsIntoStage(
+                            tempZip, cfgSha, stagingDir, restoreConfigs, restoreOptions
+                    );
+                    configCount = cfgStaged.configCount();
+                    stagedOptions = cfgStaged.includesOptions();
+                }
 
-                CloudSnapshotPacker.StageResult staged = CloudSnapshotPacker.unpackAndVerifySnapshot(
-                        tempZip,
-                        expectedSha,
-                        stagingDir,
-                        authStore.includeMods(),
-                        authStore.includeConfigs(),
-                        authStore.includeOptions()
+                CloudSnapshotPacker.writeRestorePlan(
+                        stagingDir, restoreMods, restoreConfigs, restoreOptions && stagedOptions, modCount, configCount
                 );
 
-                if (!expectedSha.isBlank()) {
-                    authStore.setLastSyncedSha256(expectedSha);
+                if (!snapshotSha.isBlank()) {
+                    authStore.setLastSyncedSha256(snapshotSha);
                 }
                 hasStagedRestore = true;
-                stagedSummary = staged.modCount() + " mod(s), " + staged.configCount()
-                        + " config file(s) staged — restart to apply";
+                stagedSummary = modCount + " mod(s) (" + reusedLocalMods + " local, " + downloadedMods
+                        + " fetched), " + configCount + " config(s) staged — restart to apply";
                 progress = 1.0f;
                 statusMessage = "Snapshot staged! Restart Minecraft to apply.";
                 ToastManager.push("Snapshot ready! Restart Minecraft to apply.", ToastManager.Kind.SUCCESS, 4.0);
@@ -694,6 +852,78 @@ public final class CloudSyncService {
                 busy.set(false);
             }
         });
+    }
+
+    private boolean restoreLegacyZip(String token, Path tempZip) throws Exception {
+        URI uri = URI.create(serverUrl() + "/api/mod/sync/download");
+        HttpRequest.Builder req = HttpRequest.newBuilder(uri)
+                .header("Authorization", "Bearer " + token)
+                .timeout(Duration.ofSeconds(120))
+                .GET();
+        CloudSyncSigner.applySignedHeaders(req, "GET", uri, EMPTY_SHA256, mcVersion, "", "");
+
+        HttpResponse<InputStream> resp = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            String errBody;
+            try (InputStream is = resp.body()) {
+                errBody = new String(is.readNBytes(2048), StandardCharsets.UTF_8);
+            }
+            if (handleAuthOrBillingError(resp.statusCode(), errBody)) {
+                return false;
+            }
+            statusMessage = "Download failed: " + extractError(errBody, "HTTP " + resp.statusCode());
+            ToastManager.push(statusMessage, ToastManager.Kind.ERROR);
+            return false;
+        }
+
+        String expectedSha = resp.headers().firstValue("X-Pixly-Snapshot-SHA256").orElse("");
+        long expectedLen = resp.headers().firstValueAsLong("Content-Length").orElse(snapshot.sizeBytes());
+
+        Files.createDirectories(tempZip.getParent());
+        long downloaded = 0;
+        try (InputStream is = resp.body();
+             OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempZip))) {
+            byte[] buf = new byte[65536];
+            int read;
+            while ((read = is.read(buf)) != -1) {
+                os.write(buf, 0, read);
+                downloaded += read;
+                if (expectedLen > 0) {
+                    float frac = Math.min(1f, (float) downloaded / expectedLen);
+                    progress = 0.05f + frac * 0.70f;
+                    statusMessage = String.format(
+                            Locale.ROOT,
+                            "Downloading %d%% (%s / %s)...",
+                            Math.round(frac * 100f),
+                            formatBytes(downloaded),
+                            formatBytes(expectedLen)
+                    );
+                }
+            }
+        }
+
+        progress = 0.80f;
+        statusMessage = "Verifying checksums & staging files...";
+
+        CloudSnapshotPacker.StageResult staged = CloudSnapshotPacker.unpackAndVerifySnapshot(
+                tempZip,
+                expectedSha,
+                stagingDir,
+                authStore.includeMods(),
+                authStore.includeConfigs(),
+                authStore.includeOptions()
+        );
+
+        if (!expectedSha.isBlank()) {
+            authStore.setLastSyncedSha256(expectedSha);
+        }
+        hasStagedRestore = true;
+        stagedSummary = staged.modCount() + " mod(s), " + staged.configCount()
+                + " config file(s) staged — restart to apply";
+        progress = 1.0f;
+        statusMessage = "Snapshot staged! Restart Minecraft to apply.";
+        ToastManager.push("Snapshot ready! Restart Minecraft to apply.", ToastManager.Kind.SUCCESS, 4.0);
+        return true;
     }
 
     public CompletableFuture<Boolean> deleteSnapshotAsync() {

@@ -140,4 +140,36 @@ class CloudSyncTest {
 
         assertEquals(2, res.configCount(), "Should only pack real mod configs, skipping repo/cache/backups/logs");
     }
+
+    @Test
+    void casPopAndConfigsOnlyRoundTrip(@TempDir Path tmp) throws Exception {
+        Path game = tmp.resolve("game");
+        Files.createDirectories(game.resolve("mods"));
+        Files.createDirectories(game.resolve("config/pixly"));
+        writeValidJar(game.resolve("mods/sodium-0.6.jar"), "{\"id\":\"sodium\"}");
+        Files.writeString(game.resolve("config/pixly/config.json"), "{\"theme\":\"DARK\"}");
+
+        var mods = CloudSnapshotPacker.scanLocalMods(game, "test-nonce-123");
+        assertEquals(1, mods.size());
+        assertEquals(64, mods.get(0).sha256().length());
+        assertEquals(64, mods.get(0).pop().length());
+        assertNotEquals(mods.get(0).sha256(), mods.get(0).pop());
+
+        var bySha = CloudSnapshotPacker.indexLocalModsBySha256(game);
+        assertTrue(bySha.containsKey(mods.get(0).sha256()));
+
+        Path cfgZip = tmp.resolve("configs.zip");
+        CloudSnapshotPacker.PackResult cfgRes = CloudSnapshotPacker.packConfigsOnly(
+                game, cfgZip, "26.3", "1.0.0+26.3", true, false
+        );
+        assertEquals(0, cfgRes.modCount());
+        assertEquals(1, cfgRes.configCount());
+
+        Path stage = tmp.resolve("staged");
+        CloudSnapshotPacker.StageResult unpacked = CloudSnapshotPacker.unpackConfigsIntoStage(
+                cfgZip, cfgRes.sha256(), stage, true, false
+        );
+        assertEquals(1, unpacked.configCount());
+        assertEquals("{\"theme\":\"DARK\"}", Files.readString(stage.resolve("config/pixly/config.json")));
+    }
 }

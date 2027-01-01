@@ -10,6 +10,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -42,6 +43,7 @@ public final class CloudSnapshotPacker {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final long MAX_UNCOMPRESSED_BYTES = 1024L * 1024 * 1024; // 1 GB uncompressed
     private static final int MAX_FILES = 20_000;
+    private static final int BLOB_POP_WINDOW_BYTES = 4096;
 
     private static final Set<String> BLOCKED_CONFIG_EXACT = Set.of(
             "pixly/cloud-auth.json",
@@ -173,6 +175,238 @@ public final class CloudSnapshotPacker {
     public static boolean isPixlyManagedJar(String fileName) {
         String lower = fileName.toLowerCase(Locale.ROOT);
         return lower.startsWith("pixly-loader") || (lower.startsWith("pixly-") && lower.endsWith(".jar"));
+    }
+
+    /**
+     * Computes nonce-salted Proof-of-Possession matching the server's {@code compute_blob_pop}:
+     * {@code SHA256(nonce + ":" + first4KB + last4KB)}.
+     */
+    public static String computeBlobPop(Path file, String nonce) throws IOException {
+        long size = Files.size(file);
+        int headLen = (int) Math.min(BLOB_POP_WINDOW_BYTES, size);
+        byte[] head = new byte[headLen];
+        byte[] tail;
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
+            raf.readFully(head);
+            if (size > BLOB_POP_WINDOW_BYTES) {
+                tail = new byte[BLOB_POP_WINDOW_BYTES];
+                raf.seek(size - BLOB_POP_WINDOW_BYTES);
+                raf.readFully(tail);
+            } else {
+                tail = head;
+            }
+        }
+        MessageDigest md = sha256Digest();
+        md.update(nonce.getBytes(StandardCharsets.US_ASCII));
+        md.update((byte) ':');
+        md.update(head);
+        md.update(tail);
+        return HexFormat.of().formatHex(md.digest());
+    }
+
+    /**
+     * Scans valid non-Pixly JARs in {@code mods/} and computes their SHA-256 and nonce-salted PoP hashes.
+     */
+    public static List<LocalModEntry> scanLocalMods(Path gameDir, String nonce) throws IOException {
+        List<LocalModEntry> out = new ArrayList<>();
+        Path modsDir = gameDir.resolve("mods");
+        if (!Files.isDirectory(modsDir)) {
+            return out;
+        }
+        long totalBytes = 0;
+        try (Stream<Path> stream = Files.list(modsDir)) {
+            List<Path> jars = stream
+                    .filter(p -> Files.isRegularFile(p) && !Files.isSymbolicLink(p))
+                    .sorted()
+                    .toList();
+            for (Path jar : jars) {
+                String fn = jar.getFileName().toString();
+                if (!fn.toLowerCase(Locale.ROOT).endsWith(".jar") || isPixlyManagedJar(fn)) {
+                    continue;
+                }
+                if (!hasZipMagic(jar)) {
+                    continue;
+                }
+                long size = Files.size(jar);
+                totalBytes += size;
+                if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
+                    throw new IOException("Mods folder exceeds " + (MAX_UNCOMPRESSED_BYTES / (1024 * 1024))
+                            + " MB limit (at mods/" + fn + ").");
+                }
+                String sha = CloudSyncSigner.sha256(jar);
+                String pop = (nonce != null && !nonce.isBlank()) ? computeBlobPop(jar, nonce) : "";
+                out.add(new LocalModEntry(fn, jar, sha, size, pop));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Indexes existing local {@code mods/*.jar} files by SHA-256 so restores can reuse already-present JARs locally.
+     */
+    public static Map<String, Path> indexLocalModsBySha256(Path gameDir) {
+        Map<String, Path> map = new LinkedHashMap<>();
+        Path modsDir = gameDir.resolve("mods");
+        if (!Files.isDirectory(modsDir)) {
+            return map;
+        }
+        try (Stream<Path> stream = Files.list(modsDir)) {
+            for (Path jar : stream.filter(p -> Files.isRegularFile(p) && !Files.isSymbolicLink(p)).toList()) {
+                String fn = jar.getFileName().toString();
+                if (!fn.toLowerCase(Locale.ROOT).endsWith(".jar") || isPixlyManagedJar(fn)) {
+                    continue;
+                }
+                try {
+                    if (!hasZipMagic(jar)) continue;
+                    String sha = CloudSyncSigner.sha256(jar).toLowerCase(Locale.ROOT);
+                    map.putIfAbsent(sha, jar);
+                } catch (IOException ignored) {
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return map;
+    }
+
+    /**
+     * Packs ONLY per-user {@code config/} and/or {@code options.txt} into a compact configs archive for CAS v2.
+     */
+    public static PackResult packConfigsOnly(
+            Path gameDir,
+            Path outputZip,
+            String mcVersion,
+            String modVersion,
+            boolean includeConfigs,
+            boolean includeOptions
+    ) throws IOException {
+        if (!includeConfigs && !includeOptions) {
+            Files.deleteIfExists(outputZip);
+            return new PackResult(outputZip, "", 0L, 0, 0);
+        }
+        PackResult res = packSnapshot(gameDir, outputZip, mcVersion, modVersion, false, includeConfigs, includeOptions);
+        if (res.configCount() == 0) {
+            Files.deleteIfExists(outputZip);
+            return new PackResult(outputZip, "", 0L, 0, 0);
+        }
+        return res;
+    }
+
+    /**
+     * Verifies and extracts a per-user CAS v2 {@code configs.zip} into an existing staging directory
+     * without clearing staged mods.
+     */
+    public static StageResult unpackConfigsIntoStage(
+            Path configsZip,
+            String expectedArchiveSha256,
+            Path stagingDir,
+            boolean restoreConfigs,
+            boolean restoreOptions
+    ) throws IOException {
+        if (!Files.isRegularFile(configsZip)) {
+            throw new IOException("Downloaded configs archive not found.");
+        }
+        if (expectedArchiveSha256 != null && !expectedArchiveSha256.isBlank()) {
+            String actualSha = CloudSyncSigner.sha256(configsZip);
+            if (!actualSha.equalsIgnoreCase(expectedArchiveSha256)) {
+                throw new IOException("Configs archive SHA-256 verification failed.");
+            }
+        }
+
+        Files.createDirectories(stagingDir);
+        Path normStage = stagingDir.toAbsolutePath().normalize();
+        int configCount = 0;
+        boolean stagedOptions = false;
+
+        try (ZipFile zf = new ZipFile(configsZip.toFile())) {
+            ZipEntry manifestEntry = zf.getEntry("manifest.json");
+            if (manifestEntry == null) {
+                throw new IOException("Configs archive missing manifest.json.");
+            }
+            JsonObject manifest;
+            try (InputStream is = zf.getInputStream(manifestEntry)) {
+                manifest = JsonParser.parseString(new String(is.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+            }
+            if (!manifest.has("files") || !manifest.get("files").isJsonObject()) {
+                throw new IOException("Configs manifest missing file checksums.");
+            }
+            JsonObject filesMap = manifest.getAsJsonObject("files");
+            long totalExtracted = 0;
+            int fileCounter = 0;
+
+            for (Map.Entry<String, JsonElement> e : filesMap.entrySet()) {
+                String entryName = e.getKey();
+                validateEntryName(entryName);
+                String expectedHash = e.getValue().getAsJsonObject().get("sha256").getAsString();
+
+                boolean isCfg = entryName.startsWith("config/");
+                boolean isOpt = entryName.equals("options.txt");
+                if (isCfg && !restoreConfigs) continue;
+                if (isOpt && !restoreOptions) continue;
+                if (isCfg) {
+                    if (isBlockedConfigPath(entryName.substring("config/".length()))) continue;
+                } else if (!isOpt) {
+                    throw new IOException("Disallowed entry in configs archive: " + entryName);
+                }
+
+                ZipEntry ze = zf.getEntry(entryName);
+                if (ze == null || ze.isDirectory()) {
+                    throw new IOException("Missing config entry referenced by manifest: " + entryName);
+                }
+                fileCounter++;
+                if (fileCounter > MAX_FILES) {
+                    throw new IOException("Configs archive contains too many files.");
+                }
+
+                Path dest = normStage.resolve(entryName).normalize();
+                if (!dest.startsWith(normStage)) {
+                    throw new IOException("Path traversal detected: " + entryName);
+                }
+                Files.createDirectories(dest.getParent());
+
+                MessageDigest md = sha256Digest();
+                try (InputStream is = zf.getInputStream(ze);
+                     OutputStream os = new BufferedOutputStream(Files.newOutputStream(dest))) {
+                    byte[] buf = new byte[65536];
+                    int read;
+                    while ((read = is.read(buf)) != -1) {
+                        totalExtracted += read;
+                        if (totalExtracted > MAX_UNCOMPRESSED_BYTES) {
+                            throw new IOException("Extracted configs exceed size limit.");
+                        }
+                        md.update(buf, 0, read);
+                        os.write(buf, 0, read);
+                    }
+                }
+                String actualHash = HexFormat.of().formatHex(md.digest());
+                if (!actualHash.equalsIgnoreCase(expectedHash)) {
+                    throw new IOException("Config integrity check failed for " + entryName);
+                }
+                if (isCfg) configCount++;
+                else if (isOpt) stagedOptions = true;
+            }
+        }
+        return new StageResult(0, configCount, stagedOptions);
+    }
+
+    public static void writeRestorePlan(
+            Path stagingDir,
+            boolean includeMods,
+            boolean includeConfigs,
+            boolean includeOptions,
+            int modCount,
+            int configCount
+    ) throws IOException {
+        Files.createDirectories(stagingDir);
+        Properties plan = new Properties();
+        plan.setProperty("includeMods", String.valueOf(includeMods));
+        plan.setProperty("includeConfigs", String.valueOf(includeConfigs));
+        plan.setProperty("includeOptions", String.valueOf(includeOptions));
+        plan.setProperty("modCount", String.valueOf(modCount));
+        plan.setProperty("configCount", String.valueOf(configCount));
+        plan.setProperty("stagedAt", String.valueOf(Instant.now().getEpochSecond()));
+        try (OutputStream os = Files.newOutputStream(stagingDir.resolve("restore-plan.properties"))) {
+            plan.store(os, "Pixly Cloud Sync Restore Plan");
+        }
     }
 
     public static PackResult packSnapshot(
@@ -553,6 +787,9 @@ public final class CloudSnapshotPacker {
     }
 
     private record FileMeta(String sha256, long size) {
+    }
+
+    public record LocalModEntry(String fileName, Path path, String sha256, long size, String pop) {
     }
 
     public record PackResult(Path zipPath, String sha256, long totalBytes, int modCount, int configCount) {
