@@ -116,4 +116,28 @@ class CloudSyncTest {
                 zip, "0".repeat(64), tmp.resolve("staged"), false, true, false
         ));
     }
+
+    @Test
+    void packerSkipsAutoDownloadedReposCachesAndLogs(@TempDir Path tmp) throws Exception {
+        Path game = tmp.resolve("game");
+        Files.createDirectories(game.resolve("config/firmament/repo/items"));
+        Files.createDirectories(game.resolve("config/skyhanni/repo/constants"));
+        Files.createDirectories(game.resolve("config/skyblocker/cache"));
+        Files.createDirectories(game.resolve("config/skyblocker/backups"));
+
+        Files.writeString(game.resolve("config/firmament/config.json"), "{\"ok\":true}");
+        Files.writeString(game.resolve("config/firmament/repo/items/ASPECT_OF_THE_END.json"), "{}");
+        Files.writeString(game.resolve("config/skyhanni/config.json"), "{\"ok\":true}");
+        Files.writeString(game.resolve("config/skyhanni/repo/constants/garden.json"), "{}");
+        Files.writeString(game.resolve("config/skyblocker/cache/skin.png"), "png");
+        Files.writeString(game.resolve("config/skyblocker/backups/old.json"), "{}");
+        Files.writeString(game.resolve("config/skyblocker/debug.log"), "log");
+
+        Path zip = tmp.resolve("snap.zip");
+        CloudSnapshotPacker.PackResult res = CloudSnapshotPacker.packSnapshot(
+                game, zip, "26.3", "1.0.0+26.3", false, true, false
+        );
+
+        assertEquals(2, res.configCount(), "Should only pack real mod configs, skipping repo/cache/backups/logs");
+    }
 }

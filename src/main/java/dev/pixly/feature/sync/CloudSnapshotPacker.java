@@ -11,10 +11,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +40,8 @@ import java.util.zip.ZipOutputStream;
  */
 public final class CloudSnapshotPacker {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final long MAX_UNCOMPRESSED_BYTES = 450L * 1024 * 1024;
-    private static final int MAX_FILES = 4000;
+    private static final long MAX_UNCOMPRESSED_BYTES = 1024L * 1024 * 1024; // 1 GB uncompressed
+    private static final int MAX_FILES = 20_000;
 
     private static final Set<String> BLOCKED_CONFIG_EXACT = Set.of(
             "pixly/cloud-auth.json",
@@ -48,6 +53,45 @@ public final class CloudSnapshotPacker {
             "pixly/sync-staged/",
             "pixly/updater/staged/",
             "pixly/.sync-backup/"
+    );
+    // Auto-downloaded SkyBlock item repos, caches, logs, and backups inside config/ that regenerate automatically
+    private static final Set<String> SKIPPED_CONFIG_DIR_NAMES = Set.of(
+            ".git",
+            ".github",
+            "repo",
+            "item_repo",
+            "neu-repo",
+            "neurepo",
+            "notenoughupdates-repo",
+            "repo-cache",
+            "cache",
+            "caches",
+            "cached",
+            "image_cache",
+            "skin_cache",
+            "texture_cache",
+            "head_cache",
+            "logs",
+            "crash-reports",
+            "backups",
+            "backup",
+            "tmp",
+            "temp",
+            "downloads",
+            "staging",
+            "updater"
+    );
+    private static final List<String> SKIPPED_CONFIG_EXTENSIONS = List.of(
+            ".log",
+            ".log.gz",
+            ".tmp",
+            ".bak",
+            ".old",
+            ".hprof",
+            ".dmp",
+            ".sqlite-wal",
+            ".sqlite-shm",
+            ".lock"
     );
     private static final List<String> BLOCKED_FILENAME_TOKENS = List.of(
             "cloud-auth",
@@ -87,6 +131,43 @@ public final class CloudSnapshotPacker {
             }
         }
         return ("/" + norm).contains("/auth/") || norm.endsWith("/auth.json") || norm.endsWith("/tokens.json");
+    }
+
+    public static boolean isSkippedCacheOrRepoDir(String relDirPath) {
+        String norm = relDirPath.replace('\\', '/').replaceAll("^/+|/+$", "").toLowerCase(Locale.ROOT);
+        if (norm.isBlank()) {
+            return false;
+        }
+        String withSlash = norm + "/";
+        for (String prefix : BLOCKED_CONFIG_PREFIXES) {
+            if (withSlash.startsWith(prefix)) {
+                return true;
+            }
+        }
+        for (String part : norm.split("/")) {
+            if (SKIPPED_CONFIG_DIR_NAMES.contains(part) || part.equals("auth")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isSkippedConfigFile(String relPath) {
+        String norm = relPath.replace('\\', '/').replaceAll("^/+", "").toLowerCase(Locale.ROOT);
+        if (isBlockedConfigPath(norm)) {
+            return true;
+        }
+        int slash = norm.lastIndexOf('/');
+        if (slash > 0 && isSkippedCacheOrRepoDir(norm.substring(0, slash))) {
+            return true;
+        }
+        String filename = slash >= 0 ? norm.substring(slash + 1) : norm;
+        for (String ext : SKIPPED_CONFIG_EXTENSIONS) {
+            if (filename.endsWith(ext)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isPixlyManagedJar(String fileName) {
@@ -134,8 +215,12 @@ public final class CloudSnapshotPacker {
                             }
                             long size = Files.size(jar);
                             totalUncompressed += size;
-                            if (totalUncompressed > MAX_UNCOMPRESSED_BYTES || fileMetas.size() >= MAX_FILES - 2) {
-                                throw new IOException("Snapshot exceeds maximum size or file count limit.");
+                            if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
+                                throw new IOException("Snapshot exceeds " + (MAX_UNCOMPRESSED_BYTES / (1024 * 1024))
+                                        + " MB uncompressed limit (at mods/" + fn + ").");
+                            }
+                            if (fileMetas.size() >= MAX_FILES - 2) {
+                                throw new IOException("Snapshot exceeds " + MAX_FILES + " file limit (at mods/" + fn + ").");
                             }
                             String entryPath = "mods/" + fn;
                             // Store JARs uncompressed since JARs are already ZIP-compressed (much faster!)
@@ -150,26 +235,55 @@ public final class CloudSnapshotPacker {
             if (includeConfigs) {
                 Path configDir = gameDir.resolve("config");
                 if (Files.isDirectory(configDir)) {
-                    try (Stream<Path> walk = Files.walk(configDir)) {
-                        List<Path> files = walk
-                                .filter(p -> Files.isRegularFile(p) && !Files.isSymbolicLink(p))
-                                .sorted()
-                                .toList();
-                        for (Path file : files) {
-                            String rel = configDir.relativize(file).toString().replace('\\', '/');
-                            if (isBlockedConfigPath(rel)) {
-                                continue;
+                    List<Path> files = new ArrayList<>();
+                    Files.walkFileTree(configDir, new SimpleFileVisitor<>() {
+                        @Override
+                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                            if (dir.equals(configDir)) {
+                                return FileVisitResult.CONTINUE;
                             }
-                            long size = Files.size(file);
-                            totalUncompressed += size;
-                            if (totalUncompressed > MAX_UNCOMPRESSED_BYTES || fileMetas.size() >= MAX_FILES - 2) {
-                                throw new IOException("Snapshot exceeds maximum size or file count limit.");
+                            if (attrs.isSymbolicLink()) {
+                                return FileVisitResult.SKIP_SUBTREE;
                             }
-                            String entryPath = "config/" + rel;
-                            String hash = writeDeflatedEntry(zos, entryPath, file);
-                            fileMetas.put(entryPath, new FileMeta(hash, size));
-                            configCount++;
+                            String relDir = configDir.relativize(dir).toString().replace('\\', '/');
+                            if (isSkippedCacheOrRepoDir(relDir)) {
+                                return FileVisitResult.SKIP_SUBTREE;
+                            }
+                            return FileVisitResult.CONTINUE;
                         }
+
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
+                                String rel = configDir.relativize(file).toString().replace('\\', '/');
+                                if (!isSkippedConfigFile(rel)) {
+                                    files.add(file);
+                                }
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+                    Collections.sort(files);
+                    for (Path file : files) {
+                        String rel = configDir.relativize(file).toString().replace('\\', '/');
+                        long size = Files.size(file);
+                        totalUncompressed += size;
+                        if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
+                            throw new IOException("Snapshot exceeds " + (MAX_UNCOMPRESSED_BYTES / (1024 * 1024))
+                                    + " MB uncompressed limit (at config/" + rel + ").");
+                        }
+                        if (fileMetas.size() >= MAX_FILES - 2) {
+                            throw new IOException("Snapshot exceeds " + MAX_FILES + " file limit (at config/" + rel + ").");
+                        }
+                        String entryPath = "config/" + rel;
+                        String hash = writeDeflatedEntry(zos, entryPath, file);
+                        fileMetas.put(entryPath, new FileMeta(hash, size));
+                        configCount++;
                     }
                 }
             }

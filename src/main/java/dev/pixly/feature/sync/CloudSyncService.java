@@ -453,7 +453,7 @@ public final class CloudSyncService {
                 String challengeId = getStr(chJson, "challengeId");
                 String nonce = getStr(chJson, "nonce");
                 String mojangServerId = getStr(chJson, "mojangServerId");
-                long maxBytes = chJson.has("maxBytes") ? chJson.get("maxBytes").getAsLong() : (150L * 1024 * 1024);
+                long maxBytes = chJson.has("maxBytes") ? chJson.get("maxBytes").getAsLong() : (500L * 1024 * 1024);
 
                 if (packed.totalBytes() > maxBytes) {
                     statusMessage = "Snapshot (" + formatBytes(packed.totalBytes()) + ") exceeds limit (" + formatBytes(maxBytes) + ").";
